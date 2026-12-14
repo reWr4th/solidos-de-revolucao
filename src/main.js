@@ -2,8 +2,10 @@
 //  Sólidos de Revolução — aplicação principal
 // =============================================================================
 
-import { parseDefinition, evalConstant } from './parser.js';
-import { computeMetrics, defaultLimits, formatPiFraction } from './numerics.js';
+import { parseDefinition, parseRegion, isRegionInput, evalConstant, normalize, toHTML } from './parser.js';
+import { computeMetrics, defaultLimits, formatPiFraction, piFraction } from './numerics.js';
+import { prepareRegion, regionMetrics, displayBox } from './region.js';
+import { setFormatters, buildIntegration } from './integral.js';
 import { Graph2D, fmtValue } from './graph2d.js';
 import { View3D } from './view3d.js';
 import { videoFormat, encodeVideo, encodeGif, drawCaption, bitrateFor } from './video.js';
@@ -15,11 +17,14 @@ const DEG = Math.PI / 180;
 const FN_COLORS = ['#1e7d6f', '#d32f2f', '#1565c0', '#7b1fa2', '#ef6c00', '#2e7d32', '#6d4c41', '#c2185b'];
 const SOLID_COLORS = ['#3b82f6', '#10b981', '#a855f7', '#f59e0b', '#f43f5e', '#64748b'];
 const NAMES = ['f', 'g', 'h', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w'];
+const REG_NAMES = ['D', 'E', 'G', 'H', 'K', 'L', 'M', 'N', 'P', 'Q', 'S', 'T', 'U', 'W'];
 
 const state = {
-  funcs: [], // { id, name, src, p, fn, color, visible }
+  funcs: [], // { id, kind: 'fn' | 'region', name, src, p, fn (funções), R (regiões), color, visible }
   gen: null,
   axis: 'x',
+  // eixo de rotação: Ox → reta y = c.x; Oy → reta x = c.y
+  c: { x: 0, y: 0 }, cSrc: { x: '0', y: '0' },
   a: 0, b: 2, aSrc: '0', bSrc: '2',
   theta: 360,
   dur: 3, // duração da animação da rotação, em segundos
@@ -27,7 +32,7 @@ const state = {
   view: '2d',
   grid: 'full',
   axesOn: true,
-  look: { solid: true, mesh: false, curve: true, caps: true, axes: true, grid: true, opacity: 1, color: SOLID_COLORS[0], res: 2 },
+  look: { solid: true, mesh: false, curve: true, caps: true, axes: true, grid: true, rotAxis: false, opacity: 1, color: SOLID_COLORS[0], res: 2 },
   theme: 'light',
 };
 let nextId = 1;
@@ -41,7 +46,9 @@ const els = {
   slT: $('#slT'), inT: $('#inT'), btnPlay: $('#btnPlay'), angChips: $('#angChips'), btnGen: $('#btnGen'),
   rInt: $('#rInt'), rAng: $('#rAng'), rVol: $('#rVol'), rArea: $('#rArea'), rAreaK: $('#rAreaK'), rFormula: $('#rFormula'), rWarn: $('#rWarn'),
   viewBtn: $('#viewBtn'), viewMenu: $('#viewMenu'), viewLabel: $('#viewLabel'), viewIcon: $('#viewIcon'),
-  ozNotice: $('#ozNotice'), empty3d: $('#empty3d'), anim3d: $('#btnAnim3d'),
+  notice3d: $('#notice3d'), empty3d: $('#empty3d'), anim3d: $('#btnAnim3d'),
+  inC: $('#inC'), evC: $('#evC'), axEqVar: $('#axEqVar'), axHint: $('#axHint'), limField: $('#limField'), regField: $('#regField'), regInfo: $('#regInfo'),
+  rIntK: $('#rIntK'), rAxis: $('#rAxis'), btnInt: $('#btnInt'), btnIntTxt: $('#btnIntTxt'), methodHint: $('#methodHint'),
   algMenu: $('#algMenu'), gearMenu: $('#gearMenu'), btnGear: $('#btnGear'), toast: $('#toast'),
   kbd: $('#kbd'), btnKbd: $('#btnKbd'), swatches: $('#swatches'), slOp: $('#slOp'), slRes: $('#slRes'),
   chkSurf: $('#chkSurf'), solidTitle: $('#solidTitle'), btnGenTxt: $('#btnGenTxt'), inDur: $('#inDur'), durChips: $('#durChips'),
@@ -74,8 +81,11 @@ function applyTheme(t) {
 
 // ------------------------------------------------------------------ vistas --
 const genFunc = () => state.funcs.find((f) => f.id === state.gen) || null;
+const isReg = (f) => !!f && f.kind === 'region';
+const axC = () => state.c[state.axis] || 0; // posição do eixo: y = c (Ox) ou x = c (Oy)
+const infLim = () => !Number.isFinite(state.a) || !Number.isFinite(state.b);
 const model2d = () => ({
-  funcs: state.funcs, gen: state.gen, a: state.a, b: state.b, axis: state.axis,
+  funcs: state.funcs, gen: state.gen, a: state.a, b: state.b, axis: state.axis, c: axC(), box: genBox(genFunc()),
   theta: state.theta * DEG, grid: state.grid, axesOn: state.axesOn, surface: state.surface,
   method: meth.on ? meth.cells : null,
 });
@@ -91,8 +101,45 @@ const view3d = new View3D($('#pane3d'));
 
 // --------------------------------------------------------------- utilidades --
 function srcOf(v) {
+  if (v === Infinity) return 'inf';
+  if (v === -Infinity) return '-inf';
   const s = String(+v.toFixed(6));
   return s === '-0' ? '0' : s;
+}
+// limite a ou b: constante ou ±∞ ("inf", "-inf", "∞", "infinito")
+function evalLimit(src) {
+  const t = String(src).trim().toLowerCase().replace(/\s+/g, '').replace(/[−–]/g, '-');
+  const m = t.match(/^([+-]?)(inf|infinito|infinity|∞|oo)$/);
+  if (m) return m[1] === '-' ? -Infinity : Infinity;
+  return evalConstant(src);
+}
+const fmtLim = (v) => (v === Infinity ? '+∞' : v === -Infinity ? '−∞' : fmtValue(v));
+// intervalo que se desenha (os infinitos ficam truncados)
+const SPAN_INF = 12;
+function shownLimits(a = state.a, b = state.b) {
+  if (Number.isFinite(a) && Number.isFinite(b)) return [a, b];
+  if (Number.isFinite(a)) return [a, a + SPAN_INF];
+  if (Number.isFinite(b)) return [b - SPAN_INF, b];
+  return [-SPAN_INF / 2, SPAN_INF / 2];
+}
+// eixo de rotação em texto: "y = 0", "x = −1"
+const axisEq = (ax = state.axis, c = state.c[ax] || 0) => `${ax === 'x' ? 'y' : 'x'} = ${fmtValue(c)}`;
+// caixa da figura geradora (para enquadrar o gráfico 2D e colocar o símbolo do eixo)
+function genBox(g) {
+  if (!g) return null;
+  if (isReg(g)) {
+    if (g._boxR !== g.R) { g._boxR = g.R; g._box = displayBox(g.R); }
+    return g._box;
+  }
+  const [a, b] = shownLimits();
+  const key = [g.src, a, b].join('|');
+  if (g._boxK !== key) {
+    let y0 = 0, y1 = 0;
+    for (let i = 0; i <= 200; i++) { const y = g.fn(a + ((b - a) * i) / 200); if (Number.isFinite(y)) { y0 = Math.min(y0, y); y1 = Math.max(y1, y); } }
+    g._boxK = key;
+    g._box = { x0: a, x1: b, y0: Math.max(y0, -1e4), y1: Math.min(y1, 1e4) };
+  }
+  return g._box;
 }
 function fmtMetric(v) {
   if (!Number.isFinite(v)) return '—';
@@ -111,6 +158,7 @@ function piFrac(num, den) {
 }
 function escapeHTML(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function finiteOn(fn, a, b) {
+  [a, b] = shownLimits(a, b);
   for (let i = 0; i <= 120; i++) if (!Number.isFinite(fn(a + ((b - a) * i) / 120))) return false;
   return true;
 }
@@ -124,6 +172,34 @@ function toast(msg) {
 
 // ----------------------------------------------------------------- funções --
 function nextName() { return NAMES.find((n) => !state.funcs.some((f) => f.name === n)) || 'f' + nextId; }
+function nextRegName() { return REG_NAMES.find((n) => !state.funcs.some((f) => f.name === n)) || 'D' + nextId; }
+
+// "x^2; 0 < x < 2" ou "x^2 {0 < x < 2}": uma função com os limites a e b escritos a seguir.
+//  Devolve null quando o texto não tem essa forma (é só uma função ou é uma região).
+function splitFnLimits(text) {
+  const s = normalize(text).replace(/\{([^{}]*)\}/g, ';$1');
+  const parts = s.split(';').map((t) => t.trim()).filter(Boolean);
+  if (parts.length < 2 || /[<>]/.test(parts[0])) return null;
+  let a = -Infinity, b = Infinity, aSrc = '-inf', bSrc = 'inf';
+  const isX = (t) => /^x$/i.test(t);
+  for (const part of parts.slice(1)) {
+    const pieces = part.split(/(<=|>=|<|>)/);
+    if (pieces.length < 3) throw new Error(`«${part}» não é uma condição: para limitar a função usa por exemplo x^2; 0 < x < 2.`);
+    const ex = [], rel = [];
+    pieces.forEach((q, i) => (i % 2 ? rel : ex).push(q.trim()));
+    for (let i = 0; i < rel.length; i++) {
+      const L = ex[i], R = ex[i + 1], op = rel[i];
+      let src, upper;
+      if (isX(L) && !isX(R)) { src = R; upper = op[0] === '<'; }
+      else if (isX(R) && !isX(L)) { src = L; upper = op[0] === '>'; }
+      else throw new Error('Para limitar uma função usa condições só em x, por exemplo x^2; 0 < x < 2. Para uma região escreve desigualdades em y, por exemplo y > x^2; y < 3.');
+      const v = evalLimit(src);
+      if (upper) { if (v < b) { b = v; bSrc = src; } } else if (v > a) { a = v; aSrc = src; }
+    }
+  }
+  if (!(b > a)) throw new Error('Os limites de x não deixam nenhum intervalo: a tem de ser menor do que b.');
+  return { fnText: parts[0], lim: { a, b, aSrc, bSrc } };
+}
 function nextColor() {
   const used = new Set(state.funcs.map((f) => f.color));
   return FN_COLORS.find((c) => !used.has(c)) || FN_COLORS[state.funcs.length % FN_COLORS.length];
@@ -131,29 +207,44 @@ function nextColor() {
 
 // Define (ou redefine) uma função a partir do texto escrito.
 function define(text, { editId = null, makeGen = true, keepLimits = false } = {}) {
-  let p;
-  try { p = parseDefinition(text); } catch (e) { return { error: e.message || String(e) }; }
+  let p, kind = 'fn', lim = null, R = null;
+  try {
+    const sp = splitFnLimits(text);
+    if (sp) { p = parseDefinition(sp.fnText); lim = sp.lim; }
+    else if (isRegionInput(text)) { p = parseRegion(text); kind = 'region'; }
+    else p = parseDefinition(text);
+    if (kind === 'region') {
+      R = prepareRegion(p);
+      if (!displayBox(R)) throw new Error('A região está vazia: nenhum ponto (x, y) cumpre todas as condições.');
+    }
+  } catch (e) { return { error: e.message || String(e) }; }
   let target = editId != null ? state.funcs.find((f) => f.id === editId) : null;
   if (!target && p.name) target = state.funcs.find((f) => f.name === p.name);
   const isNew = !target;
+  const fields = kind === 'region' ? { kind, src: p.src, p, R, fn: null } : { kind, src: p.rhs, p, fn: p.fn, R: null };
   if (target) {
     if (p.name && p.name !== target.name && state.funcs.some((f) => f !== target && f.name === p.name)) {
-      return { error: `Já existe uma função chamada ${p.name}.` };
+      return { error: `Já existe ${kind === 'region' ? 'uma região' : 'uma função'} chamada ${p.name}.` };
     }
-    Object.assign(target, { src: p.rhs, p, fn: p.fn, name: p.name || target.name });
+    Object.assign(target, fields, { name: p.name || target.name });
   } else {
-    target = { id: nextId++, name: p.name || nextName(), src: p.rhs, p, fn: p.fn, color: nextColor(), visible: true };
+    target = { id: nextId++, name: p.name || (kind === 'region' ? nextRegName() : nextName()), ...fields, color: nextColor(), visible: true };
     state.funcs.push(target);
   }
+  const prev = genFunc();
   const wasEmpty = state.gen == null;
+  const prevFn = !!prev && prev.kind === 'fn' && prev !== target;
   const genChanged = makeGen && state.gen !== target.id;
   if (makeGen) state.gen = target.id;
-  if (!keepLimits && state.gen === target.id && (wasEmpty || (isNew && !finiteOn(target.fn, state.a, state.b)))) {
-    const [a, b] = defaultLimits(target.fn);
-    state.a = a; state.b = b; state.aSrc = srcOf(a); state.bSrc = srcOf(b);
+  if (kind === 'fn' && state.gen === target.id) {
+    if (lim) { state.a = lim.a; state.b = lim.b; state.aSrc = lim.aSrc; state.bSrc = lim.bSrc; }
+    else if (!keepLimits && (wasEmpty || (genChanged && !prevFn) || (isNew && !finiteOn(target.fn, state.a, state.b)))) {
+      const [a, b] = defaultLimits(target.fn);
+      state.a = a; state.b = b; state.aSrc = srcOf(a); state.bSrc = srcOf(b);
+    }
   }
   if (genChanged || state.gen === target.id) needFit3D = true;
-  return { ok: true, target, wasEmpty };
+  return { ok: true, target, wasEmpty, kind };
 }
 
 function submitEntrada() {
@@ -163,8 +254,8 @@ function submitEntrada() {
   if (r.error) { showErr(els.entradaErr, r.error); return; }
   els.entrada.value = '';
   showErr(els.entradaErr, '');
-  commit({ fit2d: r.wasEmpty });
-  if (r.wasEmpty) toast(`Função ${r.target.name} criada. Agora escolhe o eixo, os limites e o ângulo.`);
+  commit({ fit2d: r.wasEmpty || r.kind === 'region' });
+  if (r.wasEmpty) toast(r.kind === 'region' ? `Região ${r.target.name} criada. Agora escolhe o eixo de rotação e o ângulo.` : `Função ${r.target.name} criada. Agora escolhe o eixo, os limites e o ângulo.`);
 }
 
 function showErr(el, msg) { el.textContent = msg; el.classList.toggle('show', !!msg); }
@@ -175,7 +266,7 @@ function renderAlgebra() {
     const gen = f.id === state.gen;
     return `<div class="alg-item${gen ? ' gen' : ''}" data-id="${f.id}">
       <div class="alg-dotcol"><button class="alg-dot" style="--c:${f.color}" aria-pressed="${f.visible}" aria-label="${f.visible ? 'Esconder' : 'Mostrar'} ${escapeHTML(f.name)}" title="Mostrar/esconder"></button></div>
-      <div class="alg-main"><div class="alg-expr" tabindex="0" role="button" aria-label="Editar ${escapeHTML(f.name)}" title="Clica para editar"><span class="alg-nm">${escapeHTML(f.name)}</span>: y = ${f.p.html}</div>${gen ? `<div class="alg-badge">função geradora ${state.surface ? 'da superfície' : 'do sólido'}</div>` : ''}</div>
+      <div class="alg-main"><div class="alg-expr" tabindex="0" role="button" aria-label="Editar ${escapeHTML(f.name)}" title="Clica para editar"><span class="alg-nm">${escapeHTML(f.name)}</span>: ${isReg(f) ? '' : 'y = '}${f.p.html}</div>${gen ? `<div class="alg-badge">${isReg(f) ? 'região' : 'função'} geradora ${state.surface ? 'da superfície' : 'do sólido'}</div>` : ''}</div>
       <button class="alg-more" aria-label="Opções de ${escapeHTML(f.name)}"><svg class="ic"><use href="#i-more"/></svg></button>
     </div>`;
   }).join('');
@@ -190,7 +281,7 @@ function startEdit(id) {
   main.innerHTML = `<input class="alg-input alg-edit" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Editar ${escapeHTML(f.name)}"><div class="alg-err"></div>`;
   const inp = main.querySelector('input');
   const err = main.querySelector('.alg-err');
-  const original = `${f.name}: y = ${f.src}`;
+  const original = isReg(f) ? `${f.name}: ${f.src}` : `${f.name}: y = ${f.src}`;
   inp.value = original;
   inp.focus();
   inp.setSelectionRange(inp.value.length, inp.value.length);
@@ -226,7 +317,7 @@ function openAlgMenu(id, btn) {
   const f = state.funcs.find((x) => x.id === id);
   if (!f) return;
   const m = els.algMenu;
-  m.innerHTML = `${f.id !== state.gen ? '<button data-m="gen">Usar como função geradora</button>' : ''}
+  m.innerHTML = `${f.id !== state.gen ? `<button data-m="gen">Usar como ${isReg(f) ? 'região' : 'função'} geradora</button>` : ''}
     <button data-m="edit">Editar</button>
     <button data-m="vis">${f.visible ? 'Esconder' : 'Mostrar'}</button>
     <div class="menu-h">Cor</div>
@@ -264,7 +355,15 @@ els.algMenu.addEventListener('click', (e) => {
   if (b.dataset.c) { f.color = b.dataset.c; els.algMenu.hidden = true; commit(); return; }
   const act = b.dataset.m;
   els.algMenu.hidden = true;
-  if (act === 'gen') { state.gen = id; f.visible = true; needFit3D = true; commit(); }
+  if (act === 'gen') {
+    const prev = genFunc();
+    state.gen = id; f.visible = true; needFit3D = true;
+    if (!isReg(f) && (!prev || isReg(prev)) && !finiteOn(f.fn, state.a, state.b)) {
+      const [a, b] = defaultLimits(f.fn);
+      state.a = a; state.b = b; state.aSrc = srcOf(a); state.bSrc = srcOf(b);
+    }
+    commit({ fit2d: isReg(f) });
+  }
   else if (act === 'edit') startEdit(id);
   else if (act === 'vis') { f.visible = !f.visible; commit(); }
   else if (act === 'del') {
@@ -278,32 +377,67 @@ els.entrada.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); submitEntrada(); }
 });
 els.entrada.addEventListener('input', () => showErr(els.entradaErr, ''));
-$('#exChips').addEventListener('click', (e) => {
-  const b = e.target.closest('button[data-ex]');
-  if (!b) return;
-  els.entrada.value = b.dataset.ex;
-  submitEntrada();
-});
+for (const id of ['#exChips', '#exChipsReg']) {
+  $(id).addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-ex]');
+    if (!b) return;
+    els.entrada.value = b.dataset.ex;
+    submitEntrada();
+  });
+}
 
 // ------------------------------------------------------- parâmetros sólido --
 function setAxis(ax) {
   if (state.axis === ax) return;
-  const wasZ = state.axis === 'z' || ax === 'z';
   state.axis = ax;
   needFit3D = true;
   commit();
-  if (wasZ) graph.fitToModel();
+  ensureAxisVisible();
+}
+// o eixo de rotação deslocado tem de se ver no gráfico 2D
+function ensureAxisVisible() {
+  const c = axC();
+  if (!c) return;
+  const P = state.axis === 'x' ? graph.Y(c) : graph.X(c);
+  const lim = state.axis === 'x' ? graph.H : graph.W;
+  if (!(P > 24 && P < lim - 24)) graph.fitToModel();
 }
 els.axisSeg.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-axis]');
   if (b) setAxis(b.dataset.axis);
 });
 els.axisSeg.addEventListener('keydown', (e) => {
-  const order = ['x', 'y', 'z'];
+  const order = ['x', 'y'];
   const i = order.indexOf(state.axis);
-  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); setAxis(order[(i + 1) % 3]); els.axisSeg.querySelector(`[data-axis="${state.axis}"]`).focus(); }
-  if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); setAxis(order[(i + 2) % 3]); els.axisSeg.querySelector(`[data-axis="${state.axis}"]`).focus(); }
+  if (['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(e.key)) {
+    e.preventDefault();
+    setAxis(order[(i + 1) % 2]);
+    els.axisSeg.querySelector(`[data-axis="${state.axis}"]`).focus();
+  }
 });
+// posição do eixo: y = c (Ox) ou x = c (Oy)
+function cInput(commitNow) {
+  const inp = els.inC, ev = els.evC;
+  let txt = inp.value.trim();
+  if (!txt) {
+    if (!commitNow) return;
+    txt = '0'; inp.value = '0';
+  }
+  let v;
+  try { v = evalConstant(txt); } catch (e) {
+    inp.classList.add('bad'); ev.textContent = e.message.replace('O limite', 'O valor'); ev.classList.add('err');
+    return;
+  }
+  if (Math.abs(v) > 1e6) { inp.classList.add('bad'); ev.textContent = 'Valor demasiado grande.'; ev.classList.add('err'); return; }
+  inp.classList.remove('bad'); ev.classList.remove('err');
+  ev.textContent = /^\s*-?\d+(\.\d+)?\s*$/.test(txt) ? '' : '= ' + fmtValue(v);
+  state.c[state.axis] = v;
+  state.cSrc[state.axis] = txt;
+  if (commitNow) { needFit3D = true; commit(); ensureAxisVisible(); } else frame();
+}
+els.inC.addEventListener('input', () => cInput(false));
+els.inC.addEventListener('change', () => cInput(true));
+els.inC.addEventListener('keydown', (e) => { if (e.key === 'Enter') els.inC.blur(); });
 els.genSel.addEventListener('change', () => { state.gen = +els.genSel.value; needFit3D = true; commit(); });
 els.chkSurf.addEventListener('change', () => { state.surface = els.chkSurf.checked; commit(); });
 
@@ -311,8 +445,12 @@ function limitInput(which, commitNow) {
   const inp = which === 'a' ? els.inA : els.inB;
   const ev = which === 'a' ? els.evA : els.evB;
   let v;
-  try { v = evalConstant(inp.value); } catch (e) {
+  try { v = evalLimit(inp.value); } catch (e) {
     inp.classList.add('bad'); ev.textContent = e.message; ev.classList.add('err');
+    return;
+  }
+  if ((which === 'a' && v === Infinity) || (which === 'b' && v === -Infinity)) {
+    inp.classList.add('bad'); ev.textContent = which === 'a' ? 'a pode ser −∞ (-inf), mas não +∞.' : 'b pode ser +∞ (inf), mas não −∞.'; ev.classList.add('err');
     return;
   }
   const a = which === 'a' ? v : state.a, b = which === 'b' ? v : state.b;
@@ -321,7 +459,7 @@ function limitInput(which, commitNow) {
     return;
   }
   inp.classList.remove('bad'); ev.classList.remove('err');
-  ev.textContent = /^\s*-?\d+(\.\d+)?\s*$/.test(inp.value) ? '' : '= ' + fmtValue(v);
+  ev.textContent = /^\s*-?\d+(\.\d+)?\s*$/.test(inp.value) ? '' : '= ' + fmtLim(v);
   state[which] = v;
   state[which + 'Src'] = inp.value.trim();
   if (commitNow) { needFit3D = true; commit(); } else frame();
@@ -342,8 +480,9 @@ for (const w of ['a', 'b']) {
   sl.addEventListener('change', () => commit());
 }
 function updateSliderRange() {
-  const lo = Math.min(-10, Math.floor(Math.min(state.a, state.b)) - 1);
-  const hi = Math.max(10, Math.ceil(Math.max(state.a, state.b)) + 1);
+  const [sa, sb] = shownLimits();
+  const lo = Math.min(-10, Math.floor(sa) - 1);
+  const hi = Math.max(10, Math.ceil(sb) + 1);
   for (const sl of [els.slA, els.slB]) { sl.min = lo; sl.max = hi; sl.step = 0.05; }
 }
 
@@ -500,6 +639,7 @@ function lookSummary() {
   return [
     L.grid ? 'com grelha' : 'sem grelha',
     L.axes ? 'com eixos' : 'sem eixos',
+    L.rotAxis ? 'eixo de rotação em destaque' : null,
     L.mesh && vid.opts.kind !== 'method' ? 'com malha' : null,
     L.curve ? null : 'sem curva geradora',
     !state.surface && !L.caps ? 'sem secções de corte' : null,
@@ -508,7 +648,6 @@ function lookSummary() {
   ].filter(Boolean).join(', ');
 }
 function metricLine(m, surf) {
-  if (m.flat) return `área varrida ≈ ${fmtMetric(m.area)} u.a.`;
   if (surf) return m.area === Infinity ? 'A = ∞' : `A = ${fmtMetric(m.area)} u.a.`;
   return m.volume === Infinity ? 'V = ∞' : `V = ${fmtMetric(m.volume)} u.v.`;
 }
@@ -544,9 +683,9 @@ async function refreshVideoInfo() {
   const holdTxt = vid.hold.checked ? ' (mais 1 s parado no fim)' : '';
   if (vid.opts.kind === 'method') {
     const pieces = state.surface ? (state.axis === 'x' ? 'bandas cilíndricas' : 'anéis') : state.axis === 'x' ? 'cilindros' : 'cascas cilíndricas';
-    vid.sum.innerHTML = `Ilustração do método: de 1 a 1024 ${pieces} (cada peça divide-se em duas a cada 0,5 s), a suavização em troncos de cone e a revelação ${state.surface ? 'da superfície gerada' : 'do sólido gerado'} por <b>${escapeHTML(g.name)}</b> em torno de <b>O${state.axis}</b> com θ = <b>${targetTheta()}°</b>. Duração ${fmtSec(T_END)}${holdTxt}, ${lookSummary()}.`;
+    vid.sum.innerHTML = `Ilustração do método: de 1 a 1024 ${pieces} (cada peça divide-se em duas a cada 0,5 s), a suavização em troncos de cone e a revelação ${state.surface ? 'da superfície gerada' : 'do sólido gerado'} por <b>${escapeHTML(g.name)}</b> em torno de <b>${axisEq()}</b> com θ = <b>${targetTheta()}°</b>. Duração ${fmtSec(T_END)}${holdTxt}, ${lookSummary()}.`;
   } else {
-    vid.sum.innerHTML = `Rotação ${state.surface ? 'da superfície' : 'do sólido'} gerad${state.surface ? 'a' : 'o'} por <b>${escapeHTML(g.name)}</b> em torno de <b>O${state.axis}</b>, de 0° a <b>${targetTheta()}°</b> em <b>${fmtSec(state.dur)}</b>${holdTxt}, ${lookSummary()}. A duração muda-se em "Duração da rotação".`;
+    vid.sum.innerHTML = `Rotação ${state.surface ? 'da superfície' : 'do sólido'} gerad${state.surface ? 'a' : 'o'} por <b>${escapeHTML(g.name)}</b> em torno de <b>${axisEq()}</b>, de 0° a <b>${targetTheta()}°</b> em <b>${fmtSec(state.dur)}</b>${holdTxt}, ${lookSummary()}. A duração muda-se em "Duração da rotação".`;
   }
   const s1 = secs.toFixed(1).replace('.', ',');
   if (vid.opts.format === 'gif') {
@@ -591,10 +730,10 @@ function setVideoProgress(p, text) {
 function rotationJob(g, W, H, octx, out, fps, rot) {
   stopAnim();
   const target = targetTheta();
-  const base = { f: g.fn, a: state.a, b: state.b, axis: state.axis, res: state.look.res, fnColor: g.color, surface: state.surface };
+  const base = { ...solidData(g), res: state.look.res };
   const caption = vid.cap.checked, dark = state.theme === 'dark';
-  const title = `${g.name}(x) = ${g.p.text}`;
-  const line2 = `${state.surface ? 'Superfície' : 'Sólido'} de revolução · eixo O${state.axis} · x ∈ [${fmtValue(state.a)}, ${fmtValue(state.b)}]`;
+  const title = genTitle(g);
+  const line2 = `${state.surface ? 'Superfície' : 'Sólido'} de revolução · eixo ${axisEq()}${isReg(g) ? '' : ` · x ∈ [${fmtLim(state.a)}, ${fmtLim(state.b)}]`}`;
   const metricCache = new Map();
   let lastDeg = null;
   const setDeg = (deg) => {
@@ -605,7 +744,7 @@ function rotationJob(g, W, H, octx, out, fps, rot) {
   setDeg(0);
   view3d.beginCapture(W, H, { fit: vid.fit.checked });
   return {
-    file: `${state.surface ? 'superficie' : 'solido'}-revolucao_${g.name}_eixo-O${state.axis}_${target}graus`,
+    file: `${state.surface ? 'superficie' : 'solido'}-revolucao_${g.name}_eixo-${state.axis === 'x' ? 'y' : 'x'}${srcOf(axC())}_${target}graus`,
     draw: (i) => {
       const deg = i < rot ? target * progress(i / (rot - 1)) : target;
       setDeg(deg);
@@ -614,7 +753,7 @@ function rotationJob(g, W, H, octx, out, fps, rot) {
         const k = deg.toFixed(1);
         let line3 = metricCache.get(k);
         if (!line3) {
-          const m = computeMetrics({ f: g.fn, df: g.p.df, a: state.a, b: state.b, axis: state.axis, theta: deg * DEG, key: g.src, surface: state.surface });
+          const m = metricsAt(deg * DEG);
           line3 = `θ = ${Math.round(deg)}°    ${metricLine(m, state.surface)}`;
           metricCache.set(k, line3);
         }
@@ -742,7 +881,7 @@ function ensurePlan() {
   if (meth.plan && key === meth.key) return false;
   const g = genFunc();
   const theta = targetTheta() * DEG;
-  const exact = computeMetrics({ f: g.fn, df: g.p.df, a: state.a, b: state.b, axis: state.axis, theta, key: g.src, surface: state.surface });
+  const exact = computeMetrics({ f: g.fn, df: g.p.df, a: state.a, b: state.b, axis: state.axis, theta, c: 0, surface: state.surface });
   meth.plan = new MethodPlan({ f: g.fn, a: state.a, b: state.b, axis: state.axis, theta, surface: state.surface, exact });
   meth.key = key;
   view3d.setMethod(meth.plan);
@@ -750,16 +889,28 @@ function ensurePlan() {
   return true;
 }
 // chamado em cada atualização enquanto o modo está ativo
+// a animação do método só existe para funções, com o eixo y = 0 / x = 0 e limites finitos
+function methodBlock() {
+  const g = genFunc();
+  if (!g) return 'Escreve primeiro uma função.';
+  if (isReg(g)) return 'A animação dos cilindros só existe para funções y = f(x). Para esta região, vê a integração passo a passo.';
+  if (axC() !== 0) return `A animação dos cilindros só existe com o eixo ${state.axis === 'x' ? 'y = 0 (Ox)' : 'x = 0 (Oy)'}. Com o eixo ${axisEq()}, vê a integração passo a passo.`;
+  if (infLim()) return 'A animação dos cilindros precisa de limites a e b finitos. Vê a integração passo a passo (integral impróprio).';
+  return null;
+}
 function methodSync() {
   if (!genFunc() || !(state.b > state.a)) { exitMethod(); return; }
-  if (state.axis === 'z') { exitMethod('O método dos cilindros não se aplica ao eixo Oz: aí a região roda dentro do próprio plano.'); return; }
+  const why = methodBlock();
+  if (why) { exitMethod(why); return; }
   if (ensurePlan()) { view3d.setMethodTime(meth.t); updateMethodCard(); }
 }
 const afterLayout = (fn) => requestAnimationFrame(() => requestAnimationFrame(fn));
 function enterMethod() {
   const g = genFunc();
-  if (!g || !(state.b > state.a)) return;
-  if (state.axis === 'z') { toast('O método dos cilindros não se aplica ao eixo Oz: aí a região roda dentro do próprio plano.'); return; }
+  if (!g) return;
+  const why = methodBlock();
+  if (why) { toast(why); return; }
+  if (!(state.b > state.a)) return;
   stopAnim();
   meth.on = true;
   meth.t = 0;
@@ -937,6 +1088,64 @@ els.mScrub.addEventListener('input', () => { if (meth.playing) playMethod(false)
 for (const id of ['#mSave', '#mSave2']) $(id).addEventListener('click', () => openVideo('method'));
 for (const id of ['#mExit', '#mExit2']) $(id).addEventListener('click', () => exitMethod());
 
+// ------------------------------------------------- integração passo a passo --
+const fmtNum = (v) => {
+  if (!Number.isFinite(v)) return v > 0 ? '∞' : '−∞';
+  const s = Math.abs(v) >= 1e6 || (v !== 0 && Math.abs(v) < 1e-4) ? v.toExponential(4) : String(+v.toPrecision(7));
+  return s.replace('-', '−');
+};
+setFormatters(toHTML, fmtNum);
+const ig = { dlg: $('#intDlg'), body: $('#iBody'), sum: $('#iSummary'), tabs: $('#iTabs'), tab: 'volume', out: null, seq: 0 };
+function igRender() {
+  const surf = state.surface;
+  if (surf) ig.tab = 'area';
+  $('#iTabV').hidden = surf;
+  for (const b of $$('button', ig.tabs)) {
+    const on = b.dataset.it === ig.tab;
+    b.setAttribute('aria-selected', on);
+    b.setAttribute('aria-checked', on);
+  }
+  ig.body.innerHTML = ig.out ? ig.out[ig.tab] || '' : '<div class="ig-wait">A montar o integral…</div>';
+}
+function openIntegration() {
+  const g = genFunc();
+  if (!g || vid.busy) return;
+  stopAnim();
+  const th = targetTheta();
+  ig.out = null;
+  ig.tab = state.surface ? 'area' : 'volume';
+  const what = state.surface ? 'Superfície' : 'Sólido';
+  const gtxt = isReg(g)
+    ? `região <b>${escapeHTML(g.name)}</b>: ${g.p.html}`
+    : `<b>${escapeHTML(g.name)}</b>(x) = ${g.p.html}, com x ∈ [${fmtLim(state.a)}, ${fmtLim(state.b)}]`;
+  ig.sum.innerHTML = `${what} gerad${state.surface ? 'a' : 'o'} ${isReg(g) ? 'pela' : 'por'} ${gtxt}, ao rodar <b>${th}°</b> em torno do eixo <b>${axisEq()}</b>.`;
+  igRender();
+  if (!ig.dlg.open) { if (ig.dlg.showModal) ig.dlg.showModal(); else ig.dlg.setAttribute('open', ''); }
+  ig.body.scrollTop = 0;
+  const seq = ++ig.seq;
+  setTimeout(() => {
+    if (seq !== ig.seq) return;
+    const theta = th * DEG;
+    const gen = isReg(g) ? { kind: 'region', R: g.R, p: g.p, name: g.name } : { kind: 'fn', p: g.p, name: g.name };
+    let out;
+    try {
+      out = buildIntegration({ gen, axis: state.axis, c: axC(), theta, a: state.a, b: state.b, metrics: metricsAt(theta), surface: state.surface });
+    } catch (e) {
+      const msg = `<div class="ig-note">Não foi possível montar os passos: ${escapeHTML(e.message || String(e))}</div>`;
+      out = { volume: msg, area: msg };
+    }
+    ig.out = out;
+    igRender();
+  }, 30);
+}
+els.btnInt.addEventListener('click', openIntegration);
+ig.tabs.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-it]');
+  if (b) { ig.tab = b.dataset.it; igRender(); }
+});
+$('#iClose').addEventListener('click', () => ig.dlg.close());
+ig.dlg.addEventListener('click', (e) => { if (e.target === ig.dlg) ig.dlg.close(); });
+
 // ------------------------------------------------------------ atualização --
 let frameReq = 0;
 function frame() {
@@ -954,26 +1163,42 @@ function doFrame() {
 
 let last3DKey = '';
 let firstFit = true;
+// dados do sólido para a vista 3D (os intervalos infinitos ficam truncados)
+function solidData(g) {
+  const base = { axis: state.axis, c: axC(), fnColor: g.color, surface: state.surface };
+  if (isReg(g)) return { ...base, R: g.R };
+  const [a, b] = shownLimits();
+  return { ...base, f: g.fn, a, b };
+}
+const genTitle = (g) => (isReg(g) ? `${g.name}: ${g.p.text}` : `${g.name}(x) = ${g.p.text}`);
+function truncNote(g) {
+  if (isReg(g)) {
+    const B = genBox(g);
+    if (!B || !B.truncated) return '';
+    return `<b>Região ilimitada.</b> No 3D mostra-se só a parte com x ∈ [${fmtValue(B.x0)}, ${fmtValue(B.x1)}] e y ∈ [${fmtValue(B.y0)}, ${fmtValue(B.y1)}]; o volume e a área são calculados com integrais impróprios.`;
+  }
+  if (!infLim()) return '';
+  const [a, b] = shownLimits();
+  return `<b>Intervalo ilimitado.</b> No 3D mostra-se só x ∈ [${fmtValue(a)}, ${fmtValue(b)}]; o volume e a área são calculados com integrais impróprios.`;
+}
 function update3D() {
   if (!view3d.ok) return;
   const g = genFunc();
-  const has = !!g && state.b > state.a;
+  const has = !!g && (isReg(g) || state.b > state.a);
   els.empty3d.hidden = has;
   $('#animRow').hidden = !has;
   if (vid.busy) return; // durante a gravação de vídeo é a gravação que controla o sólido
-  els.ozNotice.hidden = !has || state.axis !== 'z';
-  const ozTxt = state.surface
-    ? '<b>Eixo Oz ⟂ plano xOy.</b> A curva roda dentro do próprio plano e varre uma <b>região plana</b> — não forma uma superfície no espaço. Para uma superfície "em pé", usa o eixo Oy.'
-    : '<b>Eixo Oz ⟂ plano xOy.</b> A região roda dentro do próprio plano da curva e varre uma <b>região plana</b> — não há sólido (volume 0). Para um sólido "em pé", usa o eixo Oy.';
-  if (els.ozNotice.dataset.txt !== ozTxt) { els.ozNotice.innerHTML = ozTxt; els.ozNotice.dataset.txt = ozTxt; }
+  const nt = has ? truncNote(g) : '';
+  els.notice3d.hidden = !nt;
+  if (els.notice3d.dataset.txt !== nt) { els.notice3d.innerHTML = nt; els.notice3d.dataset.txt = nt; }
   if (!has) {
     if (last3DKey !== 'none') { view3d.setData(null); last3DKey = 'none'; }
     return;
   }
-  const key = [g.id, g.src, g.color, state.a, state.b, state.axis, state.theta, state.look.res, state.surface].join('|');
+  const key = [g.id, g.kind, g.src, g.color, state.a, state.b, state.axis, axC(), state.theta, state.look.res, state.surface].join('|');
   if (key !== last3DKey) {
     last3DKey = key;
-    view3d.setData({ f: g.fn, a: state.a, b: state.b, axis: state.axis, theta: state.theta * DEG, res: state.look.res, fnColor: g.color, surface: state.surface });
+    view3d.setData({ ...solidData(g), theta: state.theta * DEG, res: state.look.res });
     if (meth.on) view3d.setMethodTime(meth.t);
   }
   if (needFit3D) {
@@ -984,62 +1209,129 @@ function update3D() {
   }
 }
 
-function intHTML(a, b) {
-  return `<span class="int"><span class="int-s">∫</span><span class="int-l"><span>${fmtValue(b)}</span><span>${fmtValue(a)}</span></span></span>`;
+function intHTML(a, b, A = fmtLim(a), B = fmtLim(b)) {
+  return `<span class="int"><span class="int-s">∫</span><span class="int-l"><span>${B}</span><span>${A}</span></span></span>`;
+}
+// "v − c" com o sinal certo: x − 2, x + 1, x
+const minusTxt = (v, c) => (c === 0 ? v : c > 0 ? `${v} − ${fmtValue(c)}` : `${v} + ${fmtValue(-c)}`);
+
+// propriedades métricas (com cache: a mesma configuração não se recalcula)
+const metricCache = new Map();
+// Numa região, V e A são lineares em θ por troços: com m = max(0, 2(θ − π)),
+//  V = (θ − m)/2·∫(R² − r²) + (m/2)·∫(união) e A = (θ − m)·L + m·L∪.
+//  Calcula-se tudo uma vez (θ = π e θ = 2π) e cada ângulo sai logo (a animação fica fluida).
+function regionMetricsAt(g, theta, c) {
+  const bk = ['rb', g.id, g.src, state.axis, c].join('|');
+  let B = metricCache.get(bk);
+  if (!B) {
+    const M1 = regionMetrics(g.R, { axis: state.axis, c, theta: Math.PI });
+    const M2 = regionMetrics(g.R, { axis: state.axis, c, theta: 2 * Math.PI });
+    B = { M1, M2, P: (2 * M1.volume) / Math.PI, U: M2.volume / Math.PI, L: M1.area / Math.PI, LU: M2.area / (2 * Math.PI) };
+    metricCache.set(bk, B);
+  }
+  const m = Math.max(0, 2 * (theta - Math.PI));
+  const lin = (k1, X, k2, Y) => (k1 > 1e-15 ? k1 * X : 0) + (k2 > 1e-15 ? k2 * Y : 0);
+  const volume = lin((theta - m) / 2, B.P, m / 2, B.U);
+  const area = lin(theta - m, B.L, m, B.LU);
+  const base = m > 0 ? B.M2 : B.M1;
+  const imp = (k) => {
+    const a = B.M1[k], b = B.M2[k];
+    if ((k === 'improperV' ? volume : area) === Infinity) return { ...((a && a.divergent) ? a : b || a || {}), divergent: true, improper: true };
+    return (m > 0 ? b : a) || null;
+  };
+  return { ...base, warnings: [...new Set([...B.M1.warnings, ...B.M2.warnings])], volume, area, improperV: imp('improperV'), improperA: imp('improperA') };
+}
+function metricsAt(theta) {
+  const g = genFunc();
+  if (!g) return null;
+  const c = axC();
+  const key = [g.id, g.kind, g.src, state.a, state.b, state.axis, c, theta.toFixed(10), state.surface].join('|');
+  let m = metricCache.get(key);
+  if (!m) {
+    if (isReg(g)) {
+      m = regionMetricsAt(g, theta, c);
+      if (m.volume > 0 && Number.isFinite(m.volume) && !m.warnings.length) m.fracV = piFraction(m.volume);
+      if (m.area > 0 && Number.isFinite(m.area) && !m.warnings.length) m.fracA = piFraction(m.area);
+    } else {
+      m = computeMetrics({ f: g.fn, df: g.p.df, a: state.a, b: state.b, axis: state.axis, theta, c, surface: state.surface });
+    }
+    if (metricCache.size > 300) metricCache.clear();
+    metricCache.set(key, m);
+  }
+  return m;
 }
 
 function updateMetrics() {
   const g = genFunc();
   if (!g) return;
   const th = state.theta;
-  const m = computeMetrics({ f: g.fn, df: g.p.df, a: state.a, b: state.b, axis: state.axis, theta: th * DEG, key: g.src, surface: state.surface });
-  const surf = state.surface;
+  const m = metricsAt(th * DEG);
+  const surf = state.surface, reg = isReg(g), ax = state.axis, c = axC();
   els.rVolRow.hidden = surf;
   els.rArea.parentElement.classList.toggle('big', surf);
   const thR = Math.round(th);
-  els.rInt.textContent = `[${fmtValue(state.a)}, ${fmtValue(state.b)}]`;
-  els.rAng.textContent = `${thR}° = ${piFrac(thR, 180)} rad`;
-  if (m.flat) {
-    els.rVol.innerHTML = '0 u.v. <span class="approx">(região plana)</span>';
-    els.rAreaK.textContent = surf ? 'Área varrida pela curva' : 'Área da região varrida';
-    els.rArea.innerHTML = `${m.exact ? '' : '≈ '}${fmtMetric(m.area)} u.a.${m.fracA ? `<span class="pif">= ${formatPiFraction(m.fracA)}</span>` : ''}`;
+  if (reg) {
+    els.rIntK.textContent = 'Limites da região';
+    els.rInt.textContent = m.empty ? '—' : `${ax === 'x' ? 'x' : 'y'} ∈ [${fmtLim(m.T0)}, ${fmtLim(m.T1)}]`;
   } else {
-    const inf = '∞ <span class="approx">(integral divergente)</span>';
-    els.rVol.innerHTML = m.volume === Infinity ? inf : `${fmtMetric(m.volume)} u.v.${m.fracV ? `<span class="pif">≈ ${formatPiFraction(m.fracV)}</span>` : ''}`;
-    els.rAreaK.textContent = surf ? 'Área da superfície' : 'Área lateral';
-    els.rArea.innerHTML = m.area === Infinity ? inf : `${fmtMetric(m.area)} u.a.${m.fracA ? `<span class="pif">≈ ${formatPiFraction(m.fracA)}</span>` : ''}`;
+    els.rIntK.textContent = 'Intervalo [a, b]';
+    els.rInt.textContent = `[${fmtLim(state.a)}, ${fmtLim(state.b)}]`;
   }
+  els.rAxis.textContent = axisEq();
+  els.rAng.textContent = `${thR}° = ${piFrac(thR, 180)} rad`;
+  const show = (v, fr, I, unit) => {
+    if (v === Infinity) return '∞ <span class="approx">(integral impróprio divergente)</span>';
+    if (!Number.isFinite(v)) return '—';
+    const conv = I && I.improper ? '<span class="pif imp">integral impróprio convergente</span>' : '';
+    return `${fmtMetric(v)} ${unit}${fr ? `<span class="pif">≈ ${formatPiFraction(fr)}</span>` : ''}${conv}`;
+  };
+  els.rVol.innerHTML = show(m.volume, m.fracV, m.improperV, 'u.v.');
+  els.rAreaK.textContent = reg || surf ? 'Área da superfície' : 'Área lateral';
+  els.rArea.innerHTML = show(m.area, m.fracA, m.improperA, 'u.a.');
+
   const n = escapeHTML(g.name);
-  const I = intHTML(state.a, state.b);
+  const thF = piFrac(thR, 180), half = piFrac(thR, 360);
   let fh = '';
-  const surfNote = `<span class="note">Superfície de revolução: a casca gerada pelo gráfico de ${n} entre a e b — sem as bases nem o interior.</span>`;
-  if (surf && state.axis === 'x') {
-    fh = `<span class="fl">A = ${piFrac(thR, 180)} ${I} |${n}(x)| √(1 + ${n}′(x)<sup>2</sup>) dx</span>
-      <span class="note">Cada pedaço ds da curva, à distância |${n}(x)| do eixo, gera uma faixa de área |${n}(x)|·θ·ds.</span>${surfNote}`;
-  } else if (surf && state.axis === 'y') {
-    fh = m.straddle && thR > 180
-      ? `<span class="fl">A = área da união (cálculo numérico)</span>
-        <span class="note">Como [a, b] contém x = 0, as partes da curva com x &lt; 0 e x &gt; 0 podem gerar a mesma superfície ao rodar mais de 180°; essa parte conta uma só vez.</span>${surfNote}`
-      : `<span class="fl">A = ${piFrac(thR, 180)} ${I} |x| √(1 + ${n}′(x)<sup>2</sup>) dx</span>
-        <span class="note">Cada pedaço ds da curva, à distância |x| do eixo, gera uma faixa de área |x|·θ·ds.</span>${surfNote}`;
-  } else if (state.axis === 'x') {
-    const c = piFrac(thR, 360);
-    fh = `<span class="fl">V = ${c} ${I} [${n}(x)]<sup>2</sup> dx</span>
-      <span class="fl">A = ${piFrac(thR, 180)} ${I} |${n}(x)| √(1 + ${n}′(x)<sup>2</sup>) dx</span>
-      <span class="note">Método dos discos: cada fatia de espessura dx é um disco (ou setor) de raio |${n}(x)|.</span>`;
-  } else if (state.axis === 'y') {
-    const c = piFrac(thR, 180);
-    if (m.straddle && thR > 180) {
-      fh = `<span class="fl">V = volume da união (cálculo numérico)</span>
-        <span class="note">Como [a, b] contém x = 0, as partes de R com x &lt; 0 e x &gt; 0 sobrepõem-se ao rodar mais de 180°: o volume é o da união, menor do que ${c} ${I} |x|·|${n}(x)| dx.</span>`;
-    } else {
-      fh = `<span class="fl">V = ${c} ${I} |x|·|${n}(x)| dx</span>
-        <span class="fl">A = ${c} ${I} |x| √(1 + ${n}′(x)<sup>2</sup>) dx</span>
-        <span class="note">Método das cascas cilíndricas: cada faixa vertical de largura dx gera uma casca de raio |x| e altura |${n}(x)|.</span>`;
+  if (reg) {
+    const v = ax === 'x' ? 'x' : 'y';
+    const I = m.empty ? '' : intHTML(m.T0, m.T1);
+    const B = genBox(g);
+    const both = B && (ax === 'x' ? B.y0 < c - 1e-12 && B.y1 > c + 1e-12 : B.x0 < c - 1e-12 && B.x1 > c + 1e-12);
+    if (!surf) {
+      fh += `<span class="fl">V = ${half} ${I} [R(${v})<sup>2</sup> − r(${v})<sup>2</sup>] d${v}</span>`;
     }
+    fh += `<span class="fl">A = ${thF} ∮ ρ ds</span>`;
+    fh += `<span class="note">${surf ? '' : `Método das anilhas: cada fatia ${ax === 'x' ? 'vertical' : 'horizontal'} de ${n}, de espessura d${v}, roda em torno de ${axisEq()} e dá uma coroa de raio maior <b>R(${v})</b> (o ponto da fatia mais afastado do eixo) e raio menor <b>r(${v})</b> (o mais próximo; r = 0 se a fatia toca no eixo). `}Na área roda toda a fronteira de ${n}: ρ é a distância de cada ponto ao eixo.</span>`;
+    if (both && th > 180) fh += `<span class="note">A região tem pontos dos dois lados do eixo: ao rodar mais de 180°, as duas partes sobrepõem-se e conta-se a união.</span>`;
   } else {
-    fh = `<span class="fl">V = 0</span>
-      <span class="note">O eixo Oz é perpendicular ao plano xOy da curva, por isso ${surf ? 'a curva' : 'a região'} roda dentro do próprio plano. ${m.exact ? `Com 360° varre uma coroa circular: π(ρ<sub>máx</sub><sup>2</sup> − ρ<sub>mín</sub><sup>2</sup>), com ρ<sub>mín</sub> = ${fmtValue(m.rhoMin)} e ρ<sub>máx</sub> = ${fmtValue(m.rhoMax)}.` : 'A área da região varrida é estimada numericamente.'}</span>`;
+    const I = intHTML(state.a, state.b);
+    const surfNote = `<span class="note">Superfície de revolução: a casca gerada pelo gráfico de ${n} entre a e b — sem as bases nem o interior.</span>`;
+    if (ax === 'x') {
+      const rho = c === 0 ? `|${n}(x)|` : `|${minusTxt(`${n}(x)`, c)}|`;
+      if (!surf) {
+        fh += c === 0
+          ? `<span class="fl">V = ${half} ${I} [${n}(x)]<sup>2</sup> dx</span>`
+          : `<span class="fl">V = ${half} ${I} [R(x)<sup>2</sup> − r(x)<sup>2</sup>] dx</span>`;
+      }
+      fh += `<span class="fl">A = ${thF} ${I} ${rho} √(1 + ${n}′(x)<sup>2</sup>) dx</span>`;
+      if (!surf) {
+        fh += c === 0
+          ? `<span class="note">Método dos discos: cada fatia de espessura dx é um disco (ou setor) de raio R(x) = |${n}(x)| (r = 0).</span>`
+          : `<span class="note">Método das anilhas em torno de ${axisEq()}: a fatia vai de y = 0 a y = ${n}(x); <b>R(x)</b> é a distância ao eixo do seu ponto mais afastado e <b>r(x)</b> a do mais próximo (r = 0 se a fatia contém o eixo).${m.straddle ? ' Quando a fatia atravessa o eixo, as partes acima e abaixo sobrepõem-se ao rodar: conta-se a união.' : ''}</span>`;
+      } else fh += `<span class="note">Cada pedaço ds da curva, à distância ${rho} do eixo, gera uma faixa de área ${rho}·θ·ds.</span>${surfNote}`;
+    } else {
+      const rho = `|${minusTxt('x', c)}|`;
+      if (m.straddle && thR > 180) {
+        fh = `<span class="fl">${surf ? 'A = área' : 'V = volume'} da união (cálculo numérico)</span>
+          <span class="note">Como [a, b] tem pontos dos dois lados do eixo ${axisEq()}, as partes à esquerda e à direita sobrepõem-se ao rodar mais de 180°: ${surf ? 'essa parte da superfície conta uma só vez' : `o volume é o da união, menor do que ${thF} ${I} ${rho}·|${n}(x)| dx`}.</span>${surf ? surfNote : ''}`;
+      } else {
+        if (!surf) fh += `<span class="fl">V = ${thF} ${I} ${rho}·|${n}(x)| dx</span>`;
+        fh += `<span class="fl">A = ${thF} ${I} ${rho} √(1 + ${n}′(x)<sup>2</sup>) dx</span>`;
+        fh += surf
+          ? `<span class="note">Cada pedaço ds da curva, à distância ${rho} do eixo, gera uma faixa de área ${rho}·θ·ds.</span>${surfNote}`
+          : `<span class="note">Método das cascas cilíndricas: cada faixa vertical de largura dx gera uma casca de raio ${rho} e altura |${n}(x)|.</span>`;
+      }
+    }
   }
   els.rFormula.innerHTML = fh;
   els.rWarn.innerHTML = m.warnings.map((w) => `<div class="warn">${escapeHTML(w)}</div>`).join('');
@@ -1056,7 +1348,7 @@ function syncControls() {
   // função geradora
   els.genField.hidden = state.funcs.length < 2;
   if (state.funcs.length >= 2) {
-    const opts = state.funcs.map((f) => `<option value="${f.id}">${escapeHTML(f.name)}(x) = ${escapeHTML(f.src)}</option>`).join('');
+    const opts = state.funcs.map((f) => `<option value="${f.id}">${escapeHTML(isReg(f) ? `${f.name}: ${f.p.text}` : `${f.name}(x) = ${f.src}`)}</option>`).join('');
     if (els.genSel.dataset.html !== opts) { els.genSel.innerHTML = opts; els.genSel.dataset.html = opts; }
     els.genSel.value = String(state.gen);
   }
@@ -1065,11 +1357,30 @@ function syncControls() {
     b.setAttribute('aria-checked', on);
     b.tabIndex = on ? 0 : -1;
   }
-  if (document.activeElement !== els.inA) { els.inA.value = state.aSrc; els.inA.classList.remove('bad'); els.evA.classList.remove('err'); els.evA.textContent = /^\s*-?\d+(\.\d+)?\s*$/.test(state.aSrc) ? '' : '= ' + fmtValue(state.a); }
-  if (document.activeElement !== els.inB) { els.inB.value = state.bSrc; els.inB.classList.remove('bad'); els.evB.classList.remove('err'); els.evB.textContent = /^\s*-?\d+(\.\d+)?\s*$/.test(state.bSrc) ? '' : '= ' + fmtValue(state.b); }
+  const g = genFunc(), reg = isReg(g);
+  els.axEqVar.textContent = state.axis === 'x' ? 'y' : 'x';
+  $('#axEqLbl').textContent = state.axis === 'x' ? 'Reta do eixo (paralela a Ox)' : 'Reta do eixo (paralela a Oy)';
+  if (document.activeElement !== els.inC) {
+    const cs = state.cSrc[state.axis];
+    els.inC.value = cs; els.inC.classList.remove('bad'); els.evC.classList.remove('err');
+    els.evC.textContent = /^\s*-?\d+(\.\d+)?\s*$/.test(cs) ? '' : '= ' + fmtValue(axC());
+  }
+  els.axHint.innerHTML = state.axis === 'x'
+    ? 'O eixo é a reta <i>y</i> = c; com c = 0 é o próprio eixo Ox.'
+    : 'O eixo é a reta <i>x</i> = c; com c = 0 é o próprio eixo Oy.';
+  els.limField.hidden = reg;
+  els.regField.hidden = !reg;
+  if (reg) {
+    const B = genBox(g);
+    const iv = (lo, hi, tl, th) => `${tl ? ']−∞' : '[' + fmtValue(lo)}, ${th ? '+∞[' : fmtValue(hi) + ']'}`;
+    const h = B ? `Os limites vêm das condições de <b>${escapeHTML(g.name)}</b>: x ∈ ${iv(B.x0, B.x1, B.trunc.x0, B.trunc.x1)} e y ∈ ${iv(B.y0, B.y1, B.trunc.y0, B.trunc.y1)}.` : 'A região está vazia.';
+    if (els.regInfo.dataset.h !== h) { els.regInfo.innerHTML = h; els.regInfo.dataset.h = h; }
+  }
+  if (document.activeElement !== els.inA) { els.inA.value = state.aSrc; els.inA.classList.remove('bad'); els.evA.classList.remove('err'); els.evA.textContent = /^\s*-?\d+(\.\d+)?\s*$/.test(state.aSrc) ? '' : '= ' + fmtLim(state.a); }
+  if (document.activeElement !== els.inB) { els.inB.value = state.bSrc; els.inB.classList.remove('bad'); els.evB.classList.remove('err'); els.evB.textContent = /^\s*-?\d+(\.\d+)?\s*$/.test(state.bSrc) ? '' : '= ' + fmtLim(state.b); }
   updateSliderRange();
-  if (document.activeElement !== els.slA) els.slA.value = state.a;
-  if (document.activeElement !== els.slB) els.slB.value = state.b;
+  if (document.activeElement !== els.slA) els.slA.value = shownLimits()[0];
+  if (document.activeElement !== els.slB) els.slB.value = shownLimits()[1];
   const th = Math.round(state.theta);
   if (document.activeElement !== els.slT) els.slT.value = th;
   if (document.activeElement !== els.inT) els.inT.value = th;
@@ -1078,14 +1389,17 @@ function syncControls() {
   els.chkSurf.checked = state.surface;
   els.solidTitle.textContent = state.surface ? 'Superfície de revolução' : 'Sólido de revolução';
   els.btnGenTxt.textContent = state.surface ? 'Gerar superfície 3D' : 'Gerar sólido 3D';
-  const subs = state.surface ? { x: 'casca', y: 'casca', z: 'plano' } : { x: 'discos', y: 'cascas', z: 'plano' };
+  const subs = state.surface ? { x: 'casca', y: 'casca' } : { x: reg || state.c.x ? 'anilhas' : 'discos', y: reg ? 'anilhas' : 'cascas' };
   for (const b of $$('button', els.axisSeg)) b.querySelector('.ax-sub').textContent = subs[b.dataset.axis];
   els.tgCaps.hidden = state.surface;
-  const oz = state.axis === 'z';
+  const why = g ? methodBlock() : null;
   els.btnMethod.hidden = meth.on;
-  els.btnMethod.disabled = oz;
-  els.btnMethod.title = oz ? 'O método dos cilindros não se aplica ao eixo Oz' : 'Cilindros que se dividem até a forma ser a do sólido: de onde vêm o volume e a área';
-  els.btnMethod3d.hidden = oz;
+  els.btnMethod.disabled = !!why;
+  els.btnMethod.title = why || 'Cilindros que se dividem até a forma ser a do sólido: de onde vêm o volume e a área';
+  els.methodHint.hidden = !why || meth.on;
+  if (els.methodHint.textContent !== (why || '')) els.methodHint.textContent = why || '';
+  els.btnMethod3d.hidden = !!why;
+  els.btnIntTxt.textContent = state.surface ? 'Ver integração da área da superfície' : 'Ver integração do volume e da área';
   if (document.activeElement !== els.inDur) els.inDur.value = state.dur;
   for (const b of $$('button', els.durChips)) b.classList.toggle('on', +b.dataset.dur === state.dur);
   for (const cb of $$('[data-look]')) cb.checked = !!state.look[cb.dataset.look];
@@ -1131,10 +1445,13 @@ function commit({ fit2d = false } = {}) {
 function serialize(withView = true) {
   const p = new URLSearchParams();
   for (const f of state.funcs) p.append('fn', `${f.name}:${f.src}`);
+  // (uma região reconhece-se pelas desigualdades)
   const g = genFunc();
   if (g && state.funcs.length > 1) p.set('ger', g.name);
   if (state.funcs.length) {
     p.set('eixo', state.axis);
+    if (state.c.x) p.set('ox', state.cSrc.x);
+    if (state.c.y) p.set('oy', state.cSrc.y);
     p.set('a', state.aSrc);
     p.set('b', state.bSrc);
     p.set('ang', String(targetTheta()));
@@ -1154,20 +1471,27 @@ function applyState(str, { keepView = false } = {}) {
     const i = item.indexOf(':');
     if (i < 1) continue;
     const name = item.slice(0, i), src = item.slice(i + 1);
-    const r = define(`${name}(x) = ${src}`, { keepLimits: true });
+    const r = define(isRegionInput(src) ? `${name}: ${src}` : `${name}(x) = ${src}`, { keepLimits: true });
     if (r.ok && oldColors.has(name)) r.target.color = oldColors.get(name);
   }
   const ger = p.get('ger');
   const g = state.funcs.find((f) => f.name === ger) || state.funcs[state.funcs.length - 1];
   state.gen = g ? g.id : null;
   const ax = p.get('eixo');
-  state.axis = ['x', 'y', 'z'].includes(ax) ? ax : 'x';
+  state.axis = ax === 'y' ? 'y' : 'x'; // (o antigo eixo Oz deixou de existir)
+  for (const k of ['x', 'y']) {
+    const src = (p.get('o' + k) || '').trim();
+    let v = 0;
+    if (src) { try { v = evalConstant(src); } catch (e) { v = 0; } }
+    if (!Number.isFinite(v) || Math.abs(v) > 1e6) v = 0;
+    state.c[k] = v; state.cSrc[k] = v ? src : '0';
+  }
   let a = NaN, b = NaN;
-  try { a = evalConstant(p.get('a') || ''); } catch (e) { /* inválido */ }
-  try { b = evalConstant(p.get('b') || ''); } catch (e) { /* inválido */ }
-  if (Number.isFinite(a) && Number.isFinite(b) && b > a) {
+  try { a = evalLimit(p.get('a') || ''); } catch (e) { /* inválido */ }
+  try { b = evalLimit(p.get('b') || ''); } catch (e) { /* inválido */ }
+  if (!Number.isNaN(a) && !Number.isNaN(b) && b > a) {
     state.a = a; state.b = b; state.aSrc = p.get('a').trim(); state.bSrc = p.get('b').trim();
-  } else if (g) {
+  } else if (g && !isReg(g)) {
     [state.a, state.b] = defaultLimits(g.fn);
     state.aSrc = srcOf(state.a); state.bSrc = srcOf(state.b);
   }
@@ -1181,6 +1505,7 @@ function applyState(str, { keepView = false } = {}) {
     setView(['2d', '3d', 'split'].includes(v) ? v : '2d', false);
   }
   if (!prevGen || !g || prevGen.src !== g.src) needFit3D = true;
+  if (g && !isReg(g) && !(state.b > state.a)) { [state.a, state.b] = defaultLimits(g.fn); state.aSrc = srcOf(state.a); state.bSrc = srcOf(state.b); }
 }
 let urlTimer = 0;
 function scheduleUrl() {
@@ -1290,7 +1615,7 @@ $('#btnShare').addEventListener('click', async () => {
   const url = location.href;
   try {
     await navigator.clipboard.writeText(url);
-    toast('Ligação copiada — inclui a função, o eixo, os limites, o ângulo e o modo.');
+    toast('Ligação copiada — inclui a função ou região, o eixo, os limites, o ângulo e o modo.');
   } catch (e) {
     window.prompt('Copia esta ligação:', url);
   }
@@ -1321,12 +1646,13 @@ const KEYS = [
   ['x', 'x'], ['x²', '^2'], ['xⁿ', '^'], ['√', 'sqrt('], ['π', 'pi'], ['e', 'e'],
   ['(', '('], [')', ')'], ['/', '/'], ['·', '*'], ['|x|', '|'], ['⌫', 'BS'],
   ['sen', 'sen('], ['cos', 'cos('], ['tg', 'tg('], ['ln', 'ln('], ['log', 'log('], ['↵', 'ENTER'],
+  ['y', 'y'], ['<', '<'], ['>', '>'], ['≤', '<='], ['≥', '>='], [';', '; '],
 ];
 els.kbd.innerHTML = KEYS.map(([l, v]) => `<button data-k="${escapeHTML(v)}" class="${v === 'ENTER' ? 'acc' : ''}" aria-label="${escapeHTML(l)}">${escapeHTML(l)}</button>`).join('');
 let lastInput = els.entrada;
 document.addEventListener('focusin', (e) => {
   const t = e.target;
-  if (t.classList && (t.classList.contains('alg-input') || t === els.inA || t === els.inB)) lastInput = t;
+  if (t.classList && (t.classList.contains('alg-input') || t === els.inA || t === els.inB || t === els.inC)) lastInput = t;
 });
 els.kbd.addEventListener('pointerdown', (e) => { if (e.target.closest('button')) e.preventDefault(); });
 els.kbd.addEventListener('click', (e) => {
@@ -1335,7 +1661,7 @@ els.kbd.addEventListener('click', (e) => {
   const inp = document.body.contains(lastInput) ? lastInput : els.entrada;
   inp.focus();
   const k = b.dataset.k;
-  if (k === 'ENTER') { inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); if (inp === els.inA || inp === els.inB) inp.dispatchEvent(new Event('change')); return; }
+  if (k === 'ENTER') { inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); if (inp === els.inA || inp === els.inB || inp === els.inC) inp.dispatchEvent(new Event('change')); return; }
   const s = inp.selectionStart ?? inp.value.length, en = inp.selectionEnd ?? s;
   if (k === 'BS') {
     if (s === en && s > 0) inp.setRangeText('', s - 1, s, 'end'); else inp.setRangeText('', s, en, 'end');
@@ -1376,7 +1702,7 @@ els.btnKbd.addEventListener('click', () => {
   if (state.funcs.length) graph.fitToModel(); else graph.fitTo(-4.2, 8.2, -0.8, 6.8, 0);
   if (!state.funcs.length && window.matchMedia('(pointer: fine)').matches) els.entrada.focus();
   // exposto para testes automáticos
-  window.__sr = { state, graph, view3d, computeMetrics, define, commit, meth, enterMethod, exitMethod, applyMethodTime, openVideo, vid };
+  window.__sr = { state, graph, view3d, computeMetrics, metricsAt, define, commit, meth, enterMethod, exitMethod, applyMethodTime, openVideo, vid, openIntegration, ig };
   window.matchMedia('(max-width: 760px)').addEventListener('change', () => setPlayIcons(!!anim && !anim.paused));
   setPlayIcons(false);
 })();

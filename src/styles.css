@@ -285,7 +285,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); height: 24px; ma
 .hint { font-size: 12px; color: var(--text-3); line-height: 1.5; margin-top: 6px; }
 .hint code { font-size: 11.5px; }
 
-.seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: var(--surface-2); border-radius: 11px; padding: 4px; }
+.seg { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; background: var(--surface-2); border-radius: 11px; padding: 4px; }
 .seg button {
   border: 0; background: transparent; border-radius: 8px; padding: 7px 4px 6px; cursor: pointer;
   display: flex; flex-direction: column; align-items: center; gap: 1px; color: var(--text-2);
@@ -329,6 +329,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); height: 24px; ma
 .res-row.big b { font-size: 16px; color: var(--text); }
 .res-row .pif { display: block; font-size: 12.5px; color: var(--accent); font-weight: 650; }
 .res-row .approx { color: var(--text-3); font-weight: 500; }
+.res-row .pif.imp { color: var(--text-3); font-weight: 500; font-size: 11.5px; }
 .formula { margin-top: 12px; padding: 10px 12px; background: var(--surface-2); border-radius: 10px; font-size: 14px; line-height: 1.6; }
 .formula .fl { display: block; }
 .formula .note { display: block; font-size: 12px; color: var(--text-2); margin-top: 4px; line-height: 1.45; }
@@ -469,7 +470,7 @@ dialog.vdlg { width: min(520px, calc(100% - 24px)); }
 .notice {
   position: absolute; left: 50%; top: 62px; transform: translateX(-50%); z-index: 3;
   width: min(560px, calc(100% - 32px));
-  background: var(--surface); border-left: 4px solid var(--ax-z); border-radius: 10px; box-shadow: var(--shadow-1);
+  background: var(--surface); border-left: 4px solid var(--accent); border-radius: 10px; box-shadow: var(--shadow-1);
   padding: 10px 14px; font-size: 13px; line-height: 1.5;
 }
 .empty3d { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-3); font-size: 15px; pointer-events: none; padding: 20px; text-align: center; }
@@ -495,6 +496,39 @@ dialog.help::backdrop { background: rgba(10, 10, 25, .45); }
 .help-steps { padding-left: 20px; }
 .help-steps li { margin-bottom: 8px; }
 .mf { white-space: nowrap; font-family: var(--mono); font-size: .92em; }
+
+/* ------------------------------------------------- integração passo a passo */
+dialog.idlg { width: min(780px, calc(100% - 24px)); }
+.itabs { margin: 0 0 12px; }
+.ig { font-size: 14px; line-height: 1.55; min-height: 120px; }
+.ig-wait { color: var(--text-3); padding: 24px 0; text-align: center; }
+.ig-step { display: flex; gap: 12px; padding: 12px 0; border-top: 1px solid var(--border); }
+.ig-step:first-child { border-top: 0; padding-top: 4px; }
+.ig-n { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-weight: 700; font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+.ig-b { flex: 1; min-width: 0; }
+.ig-t { font-weight: 700; margin-bottom: 4px; }
+.ig-f { margin: 6px 0; padding: 7px 12px; background: var(--surface-2); border-radius: 8px; overflow-x: auto; white-space: nowrap; line-height: 2.1; font-size: 15px; }
+.ig-f b { font-weight: 700; color: var(--text); }
+.ig-sub { font-size: 13px; color: var(--text-2); margin-top: 8px; font-weight: 600; }
+.ig-note { font-size: 12.5px; color: var(--text-2); margin-top: 6px; line-height: 1.5; }
+.ig-note b { color: var(--text); }
+.ig-rules { margin: 4px 0 6px; padding-left: 18px; font-size: 12.5px; color: var(--text-2); }
+.ig-rules li { margin: 2px 0; }
+.ig sup, .ig-sum sup { font-size: .7em; vertical-align: .62em; line-height: 0; }
+.ig sub, .ig-sum sub { font-size: .7em; vertical-align: -.25em; line-height: 0; }
+.ig-int { display: inline-flex; align-items: center; margin: 0 2px 0 3px; vertical-align: middle; }
+.ig-is { font-size: 1.75em; line-height: 1; font-weight: 300; font-family: "Times New Roman", Georgia, serif; font-style: italic; }
+.ig-lim { display: inline-flex; flex-direction: column; justify-content: space-between; align-self: stretch; margin-left: 1px; }
+.ig-lim sup, .ig-lim sub { font-size: .68em; vertical-align: 0; line-height: 1.15; white-space: nowrap; }
+.ig-lim sub { margin-left: -.35em; }
+.m-sep { margin: 0 1px 0 0; color: var(--text-3); }
+.axis-eq { margin-top: 10px; }
+.axis-eq label { font-size: 12.5px; color: var(--text-2); font-weight: 600; display: block; margin-bottom: 4px; }
+.axis-eq-row { display: flex; align-items: center; gap: 8px; }
+.axis-eq-v { font-style: italic; font-weight: 700; font-size: 16px; min-width: 12px; text-align: center; }
+.axis-eq-s { color: var(--text-2); font-weight: 600; }
+.axis-eq-row .inp { flex: 1; min-width: 0; }
+.m-block { margin-top: 8px; }
 
 /* -------------------------------------------------------------- telemóvel */
 @media (max-width: 760px) {
@@ -532,6 +566,10 @@ dialog.help::backdrop { background: rgba(10, 10, 25, .45); }
   #mScrub { margin: 0 3px; }
   .presets button { padding: 5px 8px; font-size: 12px; }
   .notice { top: 54px; font-size: 12.5px; padding: 8px 12px; }
+  dialog.idlg { width: 100%; max-width: 100%; max-height: 100dvh; height: 100dvh; border-radius: 0; margin: 0; }
+  .help-body { padding: 0 14px 18px; }
+  .ig-step { gap: 8px; }
+  .ig-f { font-size: 14px; padding: 6px 10px; }
   .tool-row.tl { left: 4px; top: 4px; }
   .tool-row.tr { right: 4px; top: 4px; }
   .main.view-split .pane-tag { top: 6px; }

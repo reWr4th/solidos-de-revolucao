@@ -146,14 +146,31 @@ check('V Oy 90° sem sobreposição', close(m.volume, 4 * Math.PI, 1e-9), m.volu
 // V = 2π ∫0^2 r(3+r) dr = 2π(6 + 8/3) = 52π/3
 m = M('x+3', -1, 2, 'y', 360);
 check('V Oy assimétrico', close(m.volume, (52 * Math.PI) / 3, 1e-9), m.volume);
-// Oz: região plana, volume 0; área varrida 360° = π(ρmax² − ρmin²)
-m = M('x^2 - x + 2', 0, 2, 'z', 360);
-check('Oz volume 0', m.volume === 0);
-check('Oz área 360', close(m.area, Math.PI * (4 + 16), 1e-6), m.area);
-// Oz parcial: deve ser ≤ área total e > área de R (≈ 4.667)
-const m180 = M('x^2 - x + 2', 0, 2, 'z', 180);
-console.log('  Oz 180°:', m180.area, 'Oz 360°:', m.area);
-check('Oz parcial plausível', m180.area < m.area && m180.area > 14 / 3);
+// eixo deslocado: y = c e x = c
+function MC(src, a, b, axis, deg, c) {
+  const p = parseDefinition(src);
+  return computeMetrics({ f: p.fn, df: p.df, a, b, axis, theta: (deg * Math.PI) / 180, c });
+}
+m = MC('x^2', 0, 2, 'x', 360, -1);
+check('V em y = −1 (anilhas)', close(m.volume, (176 * Math.PI) / 15, 1e-10), m.volume);
+m = MC('x^2', 0, 2, 'y', 360, -1);
+check('V em x = −1 (cascas)', close(m.volume, (40 * Math.PI) / 3, 1e-10), m.volume);
+m = MC('x', 0, 1, 'x', 360, 1);
+check('V em y = 1 (fatia abaixo do eixo)', close(m.volume, (2 * Math.PI) / 3, 1e-10), m.volume);
+m = MC('x^2', 0, 2, 'x', 360, 1);
+check('V em y = 1 (eixo corta a região)', close(m.volume, (Math.PI * (38 + 8 * Math.SQRT2)) / 15, 1e-9), m.volume);
+m = MC('sqrt(4-x^2)', -2, 2, 'x', 360, 0);
+check('c = 0 igual ao habitual', close(m.volume, (32 * Math.PI) / 3, 1e-9), m.volume);
+m = MC('x^2', 1, 3, 'y', 360, 1);
+check('V em x = 1 com a = 1', close(m.volume, (68 * Math.PI) / 3, 1e-9), m.volume);
+// integrais impróprios
+m = MC('1/x', 1, Infinity, 'x', 360, 0);
+check('Gabriel: V = π', close(m.volume, Math.PI, 1e-8) && m.improperV.improper, m.volume);
+check('Gabriel: A = ∞', m.area === Infinity, m.area);
+m = MC('e^(-x)', 0, Infinity, 'x', 360, 0);
+check('e^-x: V = π/2', close(m.volume, Math.PI / 2, 1e-8), m.volume);
+m = MC('1/x', 0, 1, 'x', 360, 0);
+check('1/x em [0,1]: V = ∞', m.volume === Infinity, m.volume);
 // Ox com função que muda de sinal: sin(x) em [0, 2π]: V = π·π = π²
 m = M('sin(x)', 0, TAU, 'x', 360);
 check('V sin', close(m.volume, Math.PI * Math.PI, 1e-10), m.volume);
@@ -180,19 +197,6 @@ m = MS('x', 0, 1, 'x', 360);
 check('superfície cone π√2', close(m.area, Math.PI * Math.SQRT2, 1e-12), m.area);
 m = MS('x^2', 0, 1, 'y', 360);
 check('superfície paraboloide', close(m.area, (Math.PI / 6) * (Math.pow(5, 1.5) - 1), 1e-9), m.area);
-// Oz: a curva varre uma coroa entre o ponto da curva mais próximo e o mais afastado da origem
-{
-  const f = (x) => x * x - x + 2;
-  let rmin = Infinity, rmax = 0;
-  for (let i = 0; i <= 200000; i++) { const x = (2 * i) / 200000, r = Math.hypot(x, f(x)); rmin = Math.min(rmin, r); rmax = Math.max(rmax, r); }
-  m = MS('x^2 - x + 2', 0, 2, 'z', 360);
-  check('superfície Oz 360°', close(m.area, Math.PI * (rmax * rmax - rmin * rmin), 1e-6), `${m.area} vs ${Math.PI * (rmax * rmax - rmin * rmin)}`);
-  const quase = MS('x^2 - x + 2', 0, 2, 'z', 359.9);
-  check('superfície Oz quase 360° (estimativa)', Math.abs(quase.area - m.area) / m.area < 0.02, `${quase.area} vs ${m.area}`);
-  const reg = M('x^2 - x + 2', 0, 2, 'z', 180);
-  const cur = MS('x^2 - x + 2', 0, 2, 'z', 180);
-  check('curva varre menos do que a região', cur.area < reg.area && cur.area > 0, `${cur.area} vs ${reg.area}`);
-}
 {
   const p = parseDefinition('x^2 - x + 2');
   const g = buildSolid({ f: p.fn, a: 0, b: 2, axis: 'x', theta: Math.PI, res: 2, surface: true });
@@ -222,7 +226,7 @@ check('lim parábola', JSON.stringify(dl('x^2 - x + 2')) === '[0,2]');
 
 // geometria
 const p = parseDefinition('x^2 - x + 2');
-for (const axis of ['x', 'y', 'z']) {
+for (const axis of ['x', 'y']) {
   for (const deg of [360, 240]) {
     const g = buildSolid({ f: p.fn, a: 0, b: 2, axis, theta: (deg * Math.PI) / 180, res: 2 });
     const okPos = g.lateral.pos.every(Number.isFinite);
@@ -290,6 +294,102 @@ for (const axis of ['x', 'y', 'z']) {
   check('vista cúpula Oy', rv('4 - x^2', 0, 2, 'y', true).kind === 'below');
   check('vista parcial', rv('x^2 - x + 2', 0, 2, 'x', false, 240).kind === 'wedge');
   check('vista sólido', rv('x^2 - x + 2', 0, 2, 'x', false).clip === null);
+}
+
+// ---------- regiões (desigualdades)
+{
+  const { parseRegion, isRegionInput, toHTML } = await import('../src/parser.js');
+  const { prepareRegion, regionMetrics, displayBox, tExtent } = await import('../src/region.js');
+  const { buildRegionSolid } = await import('../src/region3d.js');
+  const C = await import('../src/cas.js');
+  const { setFormatters, buildIntegration } = await import('../src/integral.js');
+  const PI = Math.PI;
+  check('isRegionInput', isRegionInput('y > x^2; y < 3') && !isRegionInput('x^2 - 1'));
+  const r1 = parseRegion('y>x^2 + 1; y<3');
+  check('região: 2 condições', r1.constraints.length === 2 && r1.text === 'y > x² + 1; y < 3', r1.text);
+  const r2 = parseRegion('D: 0 < x < 2; 0 <= y <= x^2');
+  check('região: nome e cadeias', r2.name === 'D' && r2.constraints.length === 4 && r2.text === '0 < x < 2; 0 ≤ y ≤ x²', r2.text);
+  check('região: chavetas', parseRegion('y > x^2 + 1 {y < 3}').constraints.length === 2);
+  const throwsR = (s) => { try { parseRegion(s); return false; } catch (e) { return e instanceof ParseError; } };
+  check('região: igualdade recusada', throwsR('y = x^2; y < 3'));
+  check('região: sem variáveis recusada', throwsR('1 < 2'));
+  check('região: expressão em falta', throwsR('y > ; y < 3'));
+  let threw = false;
+  try { parseDefinition('x^2 + y^2 = 10'); } catch (e) { threw = /região/.test(e.message); }
+  check('equação sugere região', threw);
+
+  const RV = (src, axis, c, deg) => regionMetrics(prepareRegion(parseRegion(src)), { axis, c, theta: (deg * PI) / 180 });
+  const casesR = [
+    ['y > x^2 + 1; y < 3', 'x', 0, 360, (176 * Math.SQRT2 * PI) / 15],
+    ['y > x^2 + 1; y < 3', 'y', 0, 360, 2 * PI],
+    ['y > x^2 + 1; y < 3', 'x', -1, 360, (256 * Math.SQRT2 * PI) / 15],
+    ['x^2 + y^2 < 10', 'x', 0, 360, (40 * Math.sqrt(10) * PI) / 3],
+    ['x^2 + y^2 < 10', 'y', 0, 180, (40 * Math.sqrt(10) * PI) / 3],
+    ['x^2 + (y - 3)^2 < 1', 'x', 0, 360, 6 * PI * PI],
+    ['x^2 + (y - 3)^2 < 1', 'x', 0, 270, 4.5 * PI * PI],
+    ['0 < x < 2; 0 < y < x^2', 'y', 0, 360, 8 * PI],
+    ['0 < y < sqrt(x); x < 4', 'y', 0, 360, (128 * PI) / 5],
+    ['y > |x|; y < 5', 'y', 0, 360, (125 * PI) / 3],
+    ['0 < y < sen(x); 0 < x < pi', 'y', 0, 360, 2 * PI * PI],
+    ['y < ln(x); y > 0; x < e', 'y', 0, 360, (PI * (Math.E ** 2 + 1)) / 2],
+    ['y < 1/x; y > 0; x > 1', 'x', 0, 360, PI],
+    ['1 < x^2 + y^2 < 4', 'x', 0, 360, (4 / 3) * PI * 7],
+  ];
+  for (const [src, axis, c, deg, ex] of casesR) {
+    const m = RV(src, axis, c, deg);
+    check(`região V ${src} O${axis} c=${c} ${deg}°`, close(m.volume, ex, 1e-7), `${m.volume} vs ${ex}`);
+  }
+  check('região área esfera', close(RV('x^2 + y^2 < 10', 'x', 0, 360).area, 40 * PI, 1e-7));
+  check('região área toro', close(RV('x^2 + (y - 3)^2 < 1', 'x', 0, 360).area, 12 * PI * PI, 1e-7));
+  check('Gabriel em Oy: V infinito', RV('y < 1/x; y > 0; x > 1', 'y', 0, 360).volume === Infinity);
+  check('Gabriel em Ox: A infinita', RV('y < 1/x; y > 0; x > 1', 'x', 0, 360).area === Infinity);
+  check('y > x^2: V infinito', RV('y > x^2', 'x', 0, 360).volume === Infinity);
+  const ub = prepareRegion(parseRegion('y > x^2'));
+  const ex1 = tExtent(ub, false);
+  check('y > x^2: ilimitada em x', ex1.T0 === -Infinity && ex1.T1 === Infinity);
+  const db = displayBox(ub);
+  check('y > x^2: caixa de desenho truncada', db.truncated && db.y0 >= -1e-9 && db.y1 <= 10 && Math.abs(db.x1 - Math.sqrt(db.y1)) < 0.2, JSON.stringify(db));
+  const de = displayBox(prepareRegion(parseRegion('y > e^x')));
+  check('y > e^x: caixa perto da origem', de.x0 > -10 && de.x1 < 5, JSON.stringify(de));
+  const sol = buildRegionSolid({ R: prepareRegion(parseRegion('x^2 + y^2 < 10')), axis: 'x', c: 0, theta: (240 * PI) / 180, res: 1 });
+  check('sólido da região: malha', sol.lateral.idx.length > 0 && sol.caps && sol.caps.idx.length > 0 && sol.curve0.length >= 1);
+  const solS = buildRegionSolid({ R: prepareRegion(parseRegion('x^2 + y^2 < 10')), axis: 'y', c: 2, theta: PI, res: 1, surface: true });
+  check('superfície da região: sem secções', solS.caps === null && Math.abs(solS.bounds.max[0] - (2 + 2 + Math.sqrt(10))) < 1e-6, JSON.stringify(solS.bounds));
+
+  // CAS: módulos e raízes
+  const T = (S) => C.toAST(S);
+  const x = C.vari('x');
+  const sq = C.pow(C.pow(x, 2), 0.5);
+  check('√(x²) = |x|', sq.length === 1 && sq[0].f[0].b.kind === 'fn' && sq[0].f[0].b.fn === 'abs');
+  const a2 = C.pow(C.fromAST(parseDefinition('|x|').ast), 2);
+  check('|x|² = x²', a2.length === 1 && a2[0].f[0].b.kind === 'var' && a2[0].f[0].e === 2);
+  const fx = C.fixAbs(C.fromAST(parseDefinition('|x - 1| + x').ast), 'x', 0);
+  check('fixAbs', close(C.evalSum(fx, { x: 3 }), -2 + 3) && C.absArgs(fx, 'x').length === 0);
+  void T;
+
+  // painel de integração: resultados exatos
+  setFormatters(toHTML, (v) => String(+v.toPrecision(7)));
+  const res = (h) => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  const ig = (src, axis, c, deg) => {
+    const p = parseRegion(src), R = prepareRegion(p), theta = (deg * PI) / 180;
+    return buildIntegration({ gen: { kind: 'region', R, p, name: 'D' }, axis, c, theta, metrics: regionMetrics(R, { axis, c, theta }), surface: false });
+  };
+  const igF = (src, a, b, axis, c, deg) => {
+    const p = parseDefinition(src), theta = (deg * PI) / 180;
+    return buildIntegration({ gen: { kind: 'fn', p, name: 'f' }, axis, c, theta, a, b, metrics: computeMetrics({ f: p.fn, df: p.df, a, b, axis, theta, c }), surface: false });
+  };
+  const o1 = ig('y > x^2 + 1; y < 3', 'x', 0, 360);
+  check('integração: R e r', /R\(x\) = 3/.test(res(o1.volume)) && /r\(x\) = x 2 \+ 1/.test(res(o1.volume)), res(o1.volume).slice(0, 400));
+  check('integração: volume exato', /V = 176 √ 2 π 15 ≈ 52\.1298/.test(res(o1.volume)));
+  const o2 = ig('x^2 + y^2 < 10', 'x', 0, 360);
+  check('integração: área esfera', /A = 40π ≈ 125\.6637/.test(res(o2.area)));
+  const o3 = igF('1/x', 1, Infinity, 'x', 0, 360);
+  check('integração: Gabriel V = π converge', /V = π ≈ 3\.1416/.test(res(o3.volume)) && /converge/.test(res(o3.volume)));
+  check('integração: Gabriel A diverge', /A = ∞/.test(res(o3.area)) && /diverge/.test(res(o3.area)));
+  const o4 = igF('x^2', 0, 2, 'y', -1, 360);
+  check('integração: cascas com eixo x = −1', /V = 40π 3/.test(res(o4.volume)));
+  const o5 = igF('|x|', -1, 2, 'x', 0, 360);
+  check('integração: |x| dividido em x = 0', /A = 5 √ 2 π/.test(res(o5.area)) && /V = 3π/.test(res(o5.volume)));
 }
 
 console.log(`\n${passes} passaram, ${fails} falharam`);

@@ -4,6 +4,8 @@
 //  região sombreada entre a e b, limites arrastáveis e eixo de rotação.
 // =============================================================================
 
+import { regionShape } from './region.js';
+
 function niceStep(raw) {
   const p = Math.pow(10, Math.floor(Math.log10(raw)));
   const m = raw / p;
@@ -104,21 +106,26 @@ export class Graph2D {
     const m = this.getModel();
     const g = m.funcs.find((f) => f.id === m.gen);
     if (!g) { this.fitTo(-4.2, 8.2, -0.8, 6.8, 0); return; }
-    if (m.axis === 'z') {
-      let rho = Math.max(Math.abs(m.a), Math.abs(m.b));
-      for (let i = 0; i <= 400; i++) { const x = m.a + ((m.b - m.a) * i) / 400; const y = g.fn(x); if (Number.isFinite(y)) rho = Math.max(rho, Math.hypot(x, y)); }
-      rho = Math.min(rho, 1e4) * 1.15 + 0.3;
-      this.fitTo(-rho, rho, -rho, rho, 0.04);
+    const c = m.c || 0;
+    if (g.kind === 'region' || !g.fn) {
+      // caixa da região (+ eixo de rotação e origem)
+      const b = m.box;
+      if (!b) { this.fitTo(-4.2, 8.2, -0.8, 6.8, 0); return; }
+      let x0 = Math.min(b.x0, 0), x1 = Math.max(b.x1, 0), y0 = Math.min(b.y0, 0), y1 = Math.max(b.y1, 0);
+      if (m.axis === 'x') { y0 = Math.min(y0, c); y1 = Math.max(y1, c); } else { x0 = Math.min(x0, c); x1 = Math.max(x1, c); }
+      const w = Math.max(x1 - x0, 0.5), h = Math.max(y1 - y0, 0.5);
+      this.fitTo(x0 - 0.12 * w - 0.3, x1 + 0.12 * w + 0.3, y0 - 0.12 * h - 0.3, y1 + 0.12 * h + 0.3, 0.02);
       return;
     }
-    const lo = Math.min(m.a, 0), hi = Math.max(m.b, 0);
+    const fa = Number.isFinite(m.a) ? m.a : (Number.isFinite(m.b) ? m.b - 10 : -5), fb = Number.isFinite(m.b) ? m.b : fa + 10;
+    const lo = Math.min(fa, 0, m.axis === 'y' ? c : 0), hi = Math.max(fb, 0, m.axis === 'y' ? c : 0);
     const w = Math.max(hi - lo, 0.5);
     const x0 = lo - 0.22 * w - 0.4, x1 = hi + 0.22 * w + 0.4;
     const ys = [0];
     for (let i = 0; i <= 400; i++) { const y = g.fn(x0 + ((x1 - x0) * i) / 400); if (Number.isFinite(y)) ys.push(y); }
     ys.sort((p, q) => p - q);
     let y0 = ys[Math.floor(ys.length * 0.02)], y1 = ys[Math.ceil(ys.length * 0.98) - 1];
-    y0 = Math.min(y0, 0); y1 = Math.max(y1, 0);
+    y0 = Math.min(y0, 0, m.axis === 'x' ? c : 0); y1 = Math.max(y1, 0, m.axis === 'x' ? c : 0);
     const h = Math.max(y1 - y0, 0.5);
     this.fitTo(x0, x1, y0 - 0.15 * h - 0.3, y1 + 0.15 * h + 0.3, 0.02);
   }
@@ -219,7 +226,7 @@ export class Graph2D {
   hitHandle(px, py, tol) {
     const m = this.getModel();
     const g = m.funcs.find((f) => f.id === m.gen);
-    if (!g) return null;
+    if (!g || g.kind === 'region' || m.method) return null;
     const y0 = this.Y(0);
     for (const k of ['b', 'a']) {
       const X = this.X(m[k]);
@@ -250,19 +257,24 @@ export class Graph2D {
     const gen = m.funcs.find((f) => f.id === m.gen && f.visible) || null;
 
     this.drawGrid(m);
-    if (gen && m.axis === 'z') this.drawOzSweep(m, gen);
+    const isReg = (f) => f.kind === 'region';
+    for (const f of m.funcs) if (f.visible && isReg(f) && f !== gen) this.drawRegionItem(m, f, false);
+    if (gen && isReg(gen) && !m.method) this.drawRegionItem(m, gen, true);
     if (gen && m.method) this.drawMethod(m, gen, 'fill');
-    else if (gen && !m.surface) this.drawRegion(m, gen);
+    else if (gen && !isReg(gen) && !m.surface) this.drawRegion(m, gen);
     if (m.axesOn !== false) this.drawAxes(m);
-    for (const f of m.funcs) if (f.visible && f !== gen) this.drawCurve(f, false);
-    if (gen) {
+    if (gen) this.drawRotAxis(m);
+    for (const f of m.funcs) if (f.visible && f !== gen && !isReg(f)) this.drawCurve(f, false);
+    if (gen && isReg(gen) && m.method) this.drawRegionItem(m, gen, true, true);
+    if (gen && !isReg(gen)) {
       this.drawCurve(gen, true);
       if (m.method) this.drawMethod(m, gen, 'line');
       else if (m.surface) this.drawGenArc(m, gen);
       this.drawLimits(m, gen);
     }
+    if (gen && isReg(gen) && m.method) this.drawMethod(m, gen, 'line');
     if (gen) this.drawAxisGlyph(m, gen);
-    for (const f of m.funcs) if (f.visible) this.drawFnLabel(f);
+    for (const f of m.funcs) if (f.visible) (isReg(f) ? this.drawRegionLabel(f) : this.drawFnLabel(f));
   }
 
   snap(v) { const d = this.dpr; return (Math.round(v * d) + 0.5) / d; }
@@ -301,7 +313,7 @@ export class Graph2D {
     const major = this.majorStep;
     const d = decimalsFor(major);
     const X0 = this.X(0), Y0 = this.Y(0);
-    const hl = m.funcs.some((f) => f.id === m.gen && f.visible) ? m.axis : null;
+    const hl = m.funcs.some((f) => f.id === m.gen && f.visible) && !(m.c || 0) ? m.axis : null;
     // eixo de rotação em destaque
     if (hl === 'x' && Y0 > -10 && Y0 < H + 10) {
       ctx.strokeStyle = alpha(T.ax.x, 0.22); ctx.lineWidth = 7;
@@ -510,6 +522,7 @@ export class Graph2D {
       }
     }
     for (const v of [m.a, m.b]) {
+      if (!Number.isFinite(v)) continue;
       const y = g.fn(v);
       if (!Number.isFinite(y)) continue;
       const X = this.X(v), Y = this.Y(y);
@@ -525,6 +538,7 @@ export class Graph2D {
     const Y0 = this.Y(0);
     for (const k of ['a', 'b']) {
       const v = m[k];
+      if (!Number.isFinite(v)) continue;
       const X = this.X(v);
       if (X < -30 || X > this.W + 30) continue;
       const fy = g.fn(v);
@@ -581,60 +595,135 @@ export class Graph2D {
       if (x + w > W - 58 && gx !== undefined) { ctx.textAlign = 'right'; ctx.fillText(txt, gx - 16, y); }
       else { ctx.textAlign = 'left'; ctx.fillText(txt, x, y); }
     };
+    const c = m.c || 0;
+    const box = m.box || { x0: -1, x1: 1, y0: 0, y1: 1 };
+    const nm = c ? ` (${m.axis === 'x' ? 'y' : 'x'} = ${fmtValue(c)})` : '';
     if (m.axis === 'x') {
-      const Y0 = this.Y(0);
+      const Y0 = this.Y(c);
       if (Y0 < 0 || Y0 > H) return;
-      const cx = Math.min(Math.max(this.X(m.b) + 46, 30), W - 46);
+      const xr = Number.isFinite(box.x1) ? box.x1 : this.wx(W * 0.7);
+      const cx = Math.min(Math.max(this.X(xr) + 46, 30), W - 84);
       arrowArc(cx, Y0, 8, 18, T.ax.x, true);
-      tag('eixo de rotação', cx + 16, Y0 - 24, T.ax.x, cx);
-    } else if (m.axis === 'y') {
-      const X0 = this.X(0);
+      tag('eixo de rotação' + nm, cx + 16, Y0 - 24, T.ax.x, cx);
+    } else {
+      const X0 = this.X(c);
       if (X0 < 0 || X0 > W) return;
-      let top = 0;
-      for (let i = 0; i <= 60; i++) { const y = g.fn(m.a + ((m.b - m.a) * i) / 60); if (Number.isFinite(y)) top = Math.max(top, y); }
+      const top = Number.isFinite(box.y1) ? box.y1 : this.wy(H * 0.3);
       const cy = Math.min(Math.max(this.Y(top) - 44, 26), H - 30);
       arrowArc(X0, cy, 19, 8, T.ax.y, false);
-      tag('eixo de rotação', X0 + 26, cy - 2, T.ax.y, X0 - 10);
-    } else {
-      const X0 = this.X(0), Y0 = this.Y(0);
-      if (X0 < -20 || X0 > W + 20 || Y0 < -20 || Y0 > H + 20) return;
-      ctx.save();
-      ctx.lineWidth = 2.2; ctx.strokeStyle = T.ax.z; ctx.fillStyle = T.bg;
-      ctx.beginPath(); ctx.arc(X0, Y0, 10, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = T.ax.z;
-      ctx.beginPath(); ctx.arc(X0, Y0, 3.2, 0, Math.PI * 2); ctx.fill();
-      ctx.restore();
-      ctx.font = `600 12px ${T.font}`;
-      ctx.fillStyle = T.ax.z; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-      ctx.fillText('Oz (perpendicular ao ecrã)', X0 - 16, Y0 - 18);
+      tag('eixo de rotação' + nm, X0 + 26, cy - 2, T.ax.y, X0 - 10);
     }
   }
 
-  // Eixo Oz: a região roda dentro do próprio plano — mostra o caminho do ponto mais afastado
-  drawOzSweep(m, g) {
-    const ctx = this.ctx, T = this.theme;
-    let best = { r: -1, x: m.b, y: 0 };
-    for (let i = 0; i <= 400; i++) {
-      const x = m.a + ((m.b - m.a) * i) / 400;
-      const y = g.fn(x);
-      if (!Number.isFinite(y)) continue;
-      const r = Math.hypot(x, y);
-      if (r > best.r) best = { r, x, y };
-    }
-    if (best.r <= 0) return;
-    const X0 = this.X(0), Y0 = this.Y(0);
-    const R = best.r * this.s;
-    const phi0 = Math.atan2(best.y, best.x);
+  // eixo de rotação deslocado (y = c ou x = c), por cima da grelha
+  drawRotAxis(m) {
+    const c = m.c || 0;
+    if (!c) return;
+    const ctx = this.ctx, T = this.theme, W = this.W, H = this.H;
+    const col = m.axis === 'x' ? T.ax.x : T.ax.y;
     ctx.save();
-    ctx.setLineDash([6, 5]);
-    ctx.lineWidth = 1.6;
-    ctx.strokeStyle = alpha(T.ax.z, 0.85);
-    ctx.beginPath();
-    // ângulos matemáticos (anti-horário) → canvas (y para baixo): negar
-    ctx.arc(X0, Y0, R, -phi0, -(phi0 + m.theta), true);
-    ctx.stroke();
+    ctx.lineCap = 'butt';
+    if (m.axis === 'x') {
+      const Y = this.snap(this.Y(c));
+      if (Y < -10 || Y > H + 10) { ctx.restore(); return; }
+      ctx.strokeStyle = alpha(col, 0.22); ctx.lineWidth = 7;
+      ctx.beginPath(); ctx.moveTo(0, Y); ctx.lineTo(W, Y); ctx.stroke();
+      ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.setLineDash([10, 5]);
+      ctx.beginPath(); ctx.moveTo(0, Y); ctx.lineTo(W, Y); ctx.stroke();
+    } else {
+      const X = this.snap(this.X(c));
+      if (X < -10 || X > W + 10) { ctx.restore(); return; }
+      ctx.strokeStyle = alpha(col, 0.22); ctx.lineWidth = 7;
+      ctx.beginPath(); ctx.moveTo(X, 0); ctx.lineTo(X, H); ctx.stroke();
+      ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.setLineDash([10, 5]);
+      ctx.beginPath(); ctx.moveTo(X, 0); ctx.lineTo(X, H); ctx.stroke();
+    }
     ctx.restore();
   }
+
+  // Região definida por desigualdades: preenchimento e fronteira (tracejada se a desigualdade é estrita)
+  regionShapeFor(f) {
+    const vx0 = this.wx(0), vx1 = this.wx(this.W), vy0 = this.wy(this.H), vy1 = this.wy(0);
+    const C = f._shape;
+    if (C && C.R === f.R && vx0 >= C.x0 && vx1 <= C.x1 && vy0 >= C.y0 && vy1 <= C.y1 && Math.abs(Math.log(C.s / this.s)) < 0.4) return C.shape;
+    const w = vx1 - vx0, h = vy1 - vy0;
+    const win = { x0: vx0 - w / 2, x1: vx1 + w / 2, y0: vy0 - h / 2, y1: vy1 + h / 2 };
+    let shape = null;
+    try { shape = regionShape(f.R, { ...win, n: 420 }); } catch (e) { shape = null; }
+    f._shape = { R: f.R, ...win, s: this.s, shape };
+    return shape;
+  }
+
+  // outline: só a fronteira (por cima das peças do método)
+  drawRegionItem(m, f, isGen, outlineOnly = false) {
+    const sh = this.regionShapeFor(f);
+    if (!sh) return;
+    const ctx = this.ctx, col = this.fc(f.color);
+    const P = (p) => [this.X(p[0]), Math.max(-1e5, Math.min(1e5, this.Y(p[1])))];
+    if (!(isGen && m.surface) && !outlineOnly) {
+      ctx.beginPath();
+      for (const st of sh.strips) {
+        const lo = st.lo.map(P), hi = st.hi.map(P);
+        ctx.moveTo(lo[0][0], lo[0][1]);
+        for (const q of lo) ctx.lineTo(q[0], q[1]);
+        for (let i = hi.length - 1; i >= 0; i--) ctx.lineTo(hi[i][0], hi[i][1]);
+        ctx.closePath();
+      }
+      ctx.fillStyle = alpha(col, isGen ? (this.theme.dark ? 0.34 : 0.28) : 0.16);
+      ctx.fill();
+    }
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    const yLo = f._shape.y0 + 1e-9, yHi = f._shape.y1 - 1e-9;
+    for (const ch of sh.chains) {
+      const pts = ch.pts.map(P);
+      const glow = isGen && m.surface && !outlineOnly;
+      const draw = (w, c) => {
+        ctx.lineWidth = w; ctx.strokeStyle = c;
+        ctx.setLineDash(ch.strict && !glow ? [7, 5] : []);
+        ctx.beginPath();
+        let pen = false;
+        for (let i = 0; i < pts.length; i++) {
+          const y = ch.pts[i][1];
+          if (y <= yLo || y >= yHi) { pen = false; continue; }
+          if (!pen) { ctx.moveTo(pts[i][0], pts[i][1]); pen = true; } else ctx.lineTo(pts[i][0], pts[i][1]);
+        }
+        ctx.stroke();
+      };
+      if (glow) draw(11, alpha(col, 0.22));
+      draw(glow ? 4 : outlineOnly ? 1.6 : isGen ? 2.4 : 1.8, outlineOnly ? alpha(col, 0.8) : col);
+    }
+    ctx.setLineDash([]);
+  }
+
+  drawRegionLabel(f) {
+    const sh = f._shape && f._shape.shape;
+    if (!sh || !sh.strips.length) return;
+    // um ponto da região visível e longe dos eixos (para não tapar os números)
+    const X0 = this.X(0), Y0 = this.Y(0);
+    let best = null;
+    for (const st of sh.strips) {
+      const n = Math.min(st.hi.length, st.lo.length);
+      for (const fr of [0.3, 0.7, 0.2, 0.8, 0.45, 0.55]) {
+        const k = Math.floor((n - 1) * fr);
+        const x = st.hi[k][0], lo = st.lo[k][1], hi = st.hi[k][1];
+        if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue;
+        const px = this.X(x), py = this.Y(lo + 0.62 * (hi - lo));
+        if (px < 14 || px > this.W - 14 || py < 16 || py > this.H - 16) continue;
+        if (Math.abs(this.Y(hi) - this.Y(lo)) < 22) continue;
+        const score = Math.min(Math.abs(px - X0), 60) + Math.min(Math.abs(py - Y0), 60);
+        if (!best || score > best.score) best = { px, py, score };
+      }
+      if (best && best.score >= 60) break;
+    }
+    if (!best) return;
+    const { px, py } = best;
+    const ctx = this.ctx;
+    ctx.font = `italic 600 15px ${this.theme.font}`;
+    ctx.fillStyle = this.fc(f.color);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(f.name, px, py);
+  }
+
 }
 
 function roundRect(ctx, x, y, w, h, r) {

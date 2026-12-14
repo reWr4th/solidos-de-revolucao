@@ -98,6 +98,8 @@ export function normalize(s) {
     .replace(/[×·⋅∙•]/g, '*')
     .replace(/÷/g, '/')
     .replace(/π/g, 'pi')
+    .replace(/[≤⩽]/g, '<=')
+    .replace(/[≥⩾]/g, '>=')
     .replace(/∛/g, 'cbrt')
     .replace(/√/g, 'sqrt')
     .replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺]+/g, (m) => '^(' + [...m].map((c) => SUP[c]).join('') + ')')
@@ -177,6 +179,12 @@ function tokenize(s) {
       continue;
     }
     if ('+-*/^'.includes(c)) { toks.push({ type: 'op', value: c, pos: i }); i++; continue; }
+    if (c === '<' || c === '>' || c === '=') {
+      const two = (c !== '=' && s[i + 1] === '=');
+      toks.push({ type: 'rel', value: two ? c + '=' : c, pos: i });
+      i += two ? 2 : 1;
+      continue;
+    }
     if (c === '(' || c === '[' || c === '{') { toks.push({ type: 'lp', pos: i }); i++; continue; }
     if (c === ')' || c === ']' || c === '}') { toks.push({ type: 'rp', pos: i }); i++; continue; }
     if (c === '|') { toks.push({ type: 'bar', pos: i }); i++; continue; }
@@ -196,8 +204,9 @@ function tokenize(s) {
 const num = (v) => ({ t: 'num', v });
 
 class Parser {
-  constructor(toks) {
+  constructor(toks, { allowY = false } = {}) {
     this.toks = toks;
+    this.allowY = allowY;
     this.i = 0;
     this.commaCtx = [false]; // vírgula é separador de argumentos?
     this.absDepth = 0;
@@ -219,6 +228,7 @@ class Parser {
       if (tk.type === 'rp') throw new ParseError('Há um parêntese «)» a mais.', tk.pos);
       if (tk.type === 'comma') throw new ParseError('Vírgula inesperada. Para decimais usa 2.5 (ou 2,5 sem espaços).', tk.pos);
       if (tk.type === 'bar') throw new ParseError('Barra de módulo «|» inesperada.', tk.pos);
+      if (tk.type === 'rel') throw new ParseError(`«${tk.value}» inesperado. Para uma região escreve condições como y > x^2 + 1; y < 3.`, tk.pos);
       throw new ParseError('Símbolo inesperado na expressão.', tk.pos);
     }
     return e;
@@ -380,7 +390,10 @@ class Parser {
       this.next();
       const w = tk.value;
       if (w === 'x') return { t: 'var' };
-      if (w === 'y') throw new ParseError('O lado direito só pode depender de x (encontrei y). Escreve y = f(x).', tk.pos);
+      if (w === 'y') {
+        if (this.allowY) return { t: 'var', name: 'y' };
+        throw new ParseError('O lado direito só pode depender de x (encontrei y). Escreve y = f(x), ou uma região com < ou >, por exemplo x^2 + y^2 < 10.', tk.pos);
+      }
       if (w === 'pi') return { t: 'const', name: 'pi' };
       if (w === 'e') return { t: 'const', name: 'e' };
       return this.parseCall(w, tk);
@@ -399,26 +412,61 @@ class Parser {
     if (tk.type === 'rp') throw new ParseError('Parêntese «)» inesperado.', tk.pos);
     if (tk.type === 'comma') throw new ParseError('Vírgula inesperada.', tk.pos);
     if (tk.type === 'op') throw new ParseError(`Operador «${tk.value}» no sítio errado.`, tk.pos);
+    if (tk.type === 'rel') throw new ParseError(`«${tk.value}» no sítio errado.`, tk.pos);
     throw new ParseError('Expressão inválida.', tk.pos);
   }
 }
 
-export function parseExpression(src) {
+export function parseExpression(src, opts) {
   const s = normalize(src);
   const toks = tokenize(s);
-  return new Parser(toks).parse();
+  return new Parser(toks, opts).parse();
 }
 
 // ---------------------------------------------------------------- compilação --
 
-export function hasVar(n) {
+// hasVar(n): depende de alguma variável? hasVar(n, 'y'): depende de y?
+export function hasVar(n, name) {
   switch (n.t) {
-    case 'var': return true;
+    case 'var': return name === undefined || (n.name || 'x') === name;
     case 'num': case 'const': return false;
-    case 'neg': return hasVar(n.a);
-    case 'call': return n.args.some(hasVar);
-    default: return hasVar(n.a) || hasVar(n.b);
+    case 'neg': return hasVar(n.a, name);
+    case 'call': return n.args.some((a) => hasVar(a, name));
+    default: return hasVar(n.a, name) || hasVar(n.b, name);
   }
+}
+
+// compila uma expressão em x e y: (x, y) => número
+export function compile2(n) {
+  switch (n.t) {
+    case 'num': { const v = n.v; return () => v; }
+    case 'const': { const v = n.name === 'pi' ? Math.PI : Math.E; return () => v; }
+    case 'var': return (n.name || 'x') === 'y' ? (x, y) => y : (x) => x;
+    case 'neg': { const A = compile2(n.a); return (x, y) => -A(x, y); }
+    case 'add': { const A = compile2(n.a), B = compile2(n.b); return (x, y) => A(x, y) + B(x, y); }
+    case 'sub': { const A = compile2(n.a), B = compile2(n.b); return (x, y) => A(x, y) - B(x, y); }
+    case 'mul': { const A = compile2(n.a), B = compile2(n.b); return (x, y) => A(x, y) * B(x, y); }
+    case 'div': { const A = compile2(n.a), B = compile2(n.b); return (x, y) => A(x, y) / B(x, y); }
+    case 'pow': {
+      const A = compile2(n.a);
+      if (!hasVar(n.b)) {
+        const e = compile2(n.b)(0, 0);
+        if (e === 2) return (x, y) => { const u = A(x, y); return u * u; };
+        if (e === 1) return A;
+        if (Number.isInteger(e)) return (x, y) => Math.pow(A(x, y), e);
+        return (x, y) => rpow(A(x, y), e);
+      }
+      const B = compile2(n.b);
+      return (x, y) => rpow(A(x, y), B(x, y));
+    }
+    case 'call': {
+      if (UNARY[n.fn]) { const F = UNARY[n.fn], A = compile2(n.args[0]); return (x, y) => F(A(x, y)); }
+      const impl = MULTI[n.fn][2];
+      const As = n.args.map(compile2);
+      return (x, y) => impl(...As.map((A) => A(x, y)));
+    }
+  }
+  throw new Error('nó desconhecido ' + n.t);
 }
 
 function compileRaw(n) {
@@ -484,10 +532,11 @@ const sPow = (a, b) => (isNum(b, 1) ? a : isNum(b, 0) ? num(1) : { t: 'pow', a, 
 const C = (fn, ...args) => ({ t: 'call', fn, args });
 const SQ = (u) => sPow(u, num(2));
 
+let DVAR = 'x'; // variável de derivação
 function d(n) {
   switch (n.t) {
     case 'num': case 'const': return num(0);
-    case 'var': return num(1);
+    case 'var': return num((n.name || 'x') === DVAR ? 1 : 0);
     case 'neg': return sNeg(d(n.a));
     case 'add': return sAdd(d(n.a), d(n.b));
     case 'sub': return sSub(d(n.a), d(n.b));
@@ -499,6 +548,7 @@ function d(n) {
         const e = isNum(B) ? B : num(compile(B)());
         return sMul(sMul(e, sPow(A, num(e.v - 1))), d(A));
       }
+      if (!hasVar(A, DVAR) && !hasVar(B, DVAR)) return num(0);
       if (!hasVar(A)) return sMul(sMul(n, C('ln', A)), d(B));
       return sMul(n, sAdd(sMul(d(B), C('ln', A)), sDiv(sMul(B, d(A)), A)));
     }
@@ -546,8 +596,9 @@ function d(n) {
   throw new Unsupported();
 }
 
-export function derivative(ast) {
-  try { return d(ast); } catch (e) { if (e instanceof Unsupported) return null; throw e; }
+export function derivative(ast, v = 'x') {
+  DVAR = v;
+  try { return d(ast); } catch (e) { if (e instanceof Unsupported) return null; throw e; } finally { DVAR = 'x'; }
 }
 
 // derivada numérica (estêncil de 5 pontos; laterais junto à fronteira do domínio)
@@ -590,7 +641,7 @@ function pp(n) {
   switch (n.t) {
     case 'num': return { h: n.v < 0 ? '−' + fmtNum(-n.v) : fmtNum(n.v), p: n.v < 0 ? P_NEG : P_ATOM };
     case 'const': return { h: n.name === 'pi' ? 'π' : 'e', p: P_ATOM };
-    case 'var': return { h: 'x', p: P_ATOM };
+    case 'var': return { h: n.name || 'x', p: P_ATOM };
     case 'neg': {
       const A = pp(n.a);
       return { h: '−' + (A.p <= P_NEG ? wrap(A.h) : A.h), p: P_NEG };
@@ -667,7 +718,7 @@ function tt(n) {
   switch (n.t) {
     case 'num': return { s: n.v < 0 ? '−' + fmtNum(-n.v) : fmtNum(n.v), p: n.v < 0 ? P_NEG : P_ATOM };
     case 'const': return { s: n.name === 'pi' ? 'π' : 'e', p: P_ATOM };
-    case 'var': return { s: 'x', p: P_ATOM };
+    case 'var': return { s: n.name || 'x', p: P_ATOM };
     case 'neg': { const A = tt(n.a); return { s: '−' + (A.p <= P_NEG ? par(A.s) : A.s), p: P_NEG }; }
     case 'add': {
       const A = tt(n.a);
@@ -739,7 +790,7 @@ export function parseDefinition(input) {
   else if ((m = s.match(/^(.*)=\s*y$/i))) { rhs = m[1]; }
   rhs = rhs.trim();
   if (rhs.includes('=')) {
-    throw new ParseError('Isto parece uma equação. Escreve a curva na forma y = f(x), por exemplo y = sqrt(4 - x^2).');
+    throw new ParseError('Isto parece uma equação. Escreve uma função y = f(x), por exemplo y = sqrt(4 - x^2), ou uma região com < ou >, por exemplo x^2 + y^2 < 10.');
   }
   if (!rhs) throw new ParseError('Falta a expressão depois do «=».');
   if (name && (FN_WORDS[name.toLowerCase()] || RESERVED.has(name.toLowerCase()))) {
@@ -764,4 +815,67 @@ export function evalConstant(input) {
   const v = compile(ast)();
   if (!Number.isFinite(v)) throw new ParseError('Valor não finito.');
   return v;
+}
+
+// ------------------------------------------------------------------ regiões --
+//  "y > x^2 + 1; y < 3", "x^2 + y^2 < 10", "0 < x < 2; 0 < y < sqrt(x)"
+//  Cada condição (separadas por ;) é uma desigualdade em x e y; a região é a
+//  interseção. Também se aceita a forma "y > x^2 + 1 {y < 3}".
+const REL_HTML = { '<': '&lt;', '>': '&gt;', '<=': '≤', '>=': '≥' };
+const REL_TXT = { '<': '<', '>': '>', '<=': '≤', '>=': '≥' };
+
+export function isRegionInput(input) { return /[<>≤≥⩽⩾]/.test(String(input)); }
+
+function splitTop(s, sep) {
+  const out = [];
+  let depth = 0, cur = '';
+  for (const ch of s) {
+    if ('([{'.includes(ch)) depth++;
+    else if (')]}'.includes(ch)) depth = Math.max(0, depth - 1);
+    if (ch === sep && depth === 0) { out.push(cur); cur = ''; } else cur += ch;
+  }
+  out.push(cur);
+  return out.map((t) => t.trim()).filter(Boolean);
+}
+
+export function parseRegion(input) {
+  let s = normalize(input);
+  if (!s) throw new ParseError('Escreve uma região, por exemplo y > x^2 + 1; y < 3.');
+  // restrições entre chavetas: "y > x^2 + 1 {y < 3}"
+  s = s.replace(/\{([^{}]*[<>][^{}]*)\}/g, ';$1');
+  let name = null, m;
+  if ((m = s.match(/^([A-Za-z][A-Za-z0-9]*)\s*:\s*(.*)$/)) && /[<>]/.test(m[2])) { name = m[1]; s = m[2]; }
+  if (name && (FN_WORDS[name.toLowerCase()] || RESERVED.has(name.toLowerCase()))) {
+    throw new ParseError(`«${name}» é um nome reservado; usa por exemplo D.`);
+  }
+  const parts = splitTop(s, ';');
+  if (!parts.length) throw new ParseError('Escreve pelo menos uma condição, por exemplo x^2 + y^2 < 10.');
+  const constraints = [], partsHTML = [], partsText = [];
+  for (const part of parts) {
+    const pieces = part.split(/(<=|>=|<|>|=)/);
+    if (pieces.length < 3) throw new ParseError(`«${part}» não é uma condição: usa < ou >, por exemplo y < 3.`);
+    const exprs = [], rels = [];
+    pieces.forEach((p, i) => (i % 2 ? rels : exprs).push(p.trim()));
+    if (rels.includes('=')) throw new ParseError('Numa região usa <, >, ≤ ou ≥ (não =). Por exemplo: y > x^2 + 1; y < 3.');
+    const asts = exprs.map((e) => {
+      if (!e) throw new ParseError(`Falta uma expressão em «${part}».`);
+      return parseExpression(e, { allowY: true });
+    });
+    for (let i = 0; i < rels.length; i++) {
+      const L = asts[i], R = asts[i + 1], op = rels[i];
+      if (!hasVar(L) && !hasVar(R)) throw new ParseError(`A condição «${part}» não depende de x nem de y.`);
+      const h = op[0] === '<' ? { t: 'sub', a: R, b: L } : { t: 'sub', a: L, b: R }; // h > 0 dentro
+      constraints.push({
+        op, strict: op.length === 1, lhs: L, rhs: R, h,
+        html: `${toHTML(L)} ${REL_HTML[op]} ${toHTML(R)}`,
+        text: `${toText(L)} ${REL_TXT[op]} ${toText(R)}`,
+      });
+    }
+    // a cadeia mostra-se como foi escrita: 0 < x < 2
+    partsHTML.push(asts.map((a, i) => (i ? ` ${REL_HTML[rels[i - 1]]} ` : '') + toHTML(a)).join(''));
+    partsText.push(asts.map((a, i) => (i ? ` ${REL_TXT[rels[i - 1]]} ` : '') + toText(a)).join(''));
+  }
+  const html = partsHTML.join('<span class="m-sep">;</span> ');
+  const text = partsText.join('; ');
+  return { kind: 'region', name, constraints, html, text, src: parts.join('; ') };
 }

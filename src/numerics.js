@@ -1,6 +1,6 @@
 // =============================================================================
 //  Cálculo numérico: integração adaptativa (Gauss–Kronrod 7-15), zeros,
-//  volume e área lateral do sólido de revolução, área da região plana (Oz),
+//  volume e área lateral do sólido de revolução, integrais impróprios,
 //  e reconhecimento de múltiplos racionais de π.
 // =============================================================================
 
@@ -86,14 +86,15 @@ function bisectSign(f, lo, hi, flo) {
 
 export function findRoots(f, a, b, n = 600) {
   const out = [];
-  let x0 = a, y0 = f(a);
+  let x0 = a, y0 = f(a), yPrev = NaN;
   for (let i = 1; i <= n; i++) {
     const x1 = a + ((b - a) * i) / n, y1 = f(x1);
     if (Number.isFinite(y0) && Number.isFinite(y1)) {
-      if (y0 === 0 && i > 1) out.push(x0);
+      // um zero exato conta, mas numa sequência de zeros (f ≡ 0, ou e^(−x²) que dá 0 por underflow) só as pontas
+      if (y0 === 0 && i > 1) { if (yPrev !== 0 || y1 !== 0) out.push(x0); }
       else if (y0 * y1 < 0) out.push(bisectSign(f, x0, x1, y0));
     }
-    x0 = x1; y0 = y1;
+    yPrev = y0; x0 = x1; y0 = y1;
   }
   return out.filter((x) => x > a && x < b);
 }
@@ -178,184 +179,169 @@ export function formatPiFraction(fr) {
 
 // ---------------------------------------------- região varrida (eixo Oz) --
 
-const OZ_NR = 240, OZ_NA = 1440;
-let ozCache = { key: null };
-
-function ozPrepare(F, a, b, key) {
-  if (ozCache.key === key) return ozCache;
-  let rhoMax = Math.max(Math.abs(a), Math.abs(b));
-  const n = 3000;
-  for (let i = 0; i <= n; i++) {
-    const x = a + ((b - a) * i) / n;
-    rhoMax = Math.max(rhoMax, Math.hypot(x, F(x)));
-  }
-  const rhoMin = a <= 0 && b >= 0 ? 0 : Math.min(Math.abs(a), Math.abs(b));
-  const occ = new Uint8Array(OZ_NR * OZ_NA);
-  const dr = (rhoMax - rhoMin) / OZ_NR;
-  const cosT = new Float64Array(OZ_NA), sinT = new Float64Array(OZ_NA);
-  for (let j = 0; j < OZ_NA; j++) { const t = ((j + 0.5) * TAU) / OZ_NA; cosT[j] = Math.cos(t); sinT[j] = Math.sin(t); }
-  for (let k = 0; k < OZ_NR; k++) {
-    const rho = rhoMin + (k + 0.5) * dr;
-    for (let j = 0; j < OZ_NA; j++) {
-      const X = rho * cosT[j];
-      if (X < a || X > b) continue;
-      const Y = rho * sinT[j];
-      const y = F(X);
-      if ((y >= 0 && Y >= 0 && Y <= y) || (y < 0 && Y <= 0 && Y >= y)) occ[k * OZ_NA + j] = 1;
-    }
-  }
-  ozCache = { key, occ, rhoMin, rhoMax, dr };
-  return ozCache;
-}
-
-// Modo superfície: só a curva roda; marca as células (anel, ângulo) atravessadas pela curva.
-function ozPrepareCurve(f, a, b, key) {
-  if (ozCache.key === key) return ozCache;
-  const n = 6000;
-  const pts = [];
-  let rhoMin = Infinity, rhoMax = 0;
-  for (let i = 0; i <= n; i++) {
-    const x = a + ((b - a) * i) / n, y = f(x);
-    if (!Number.isFinite(y)) { pts.push(null); continue; }
-    const r = Math.hypot(x, y);
-    rhoMin = Math.min(rhoMin, r); rhoMax = Math.max(rhoMax, r);
-    pts.push([x, y]);
-  }
-  if (!(rhoMax > 0)) { ozCache = { key, occ: new Uint8Array(OZ_NR * OZ_NA), rhoMin: 0, rhoMax: 0, dr: 0 }; return ozCache; }
-  if (rhoMax - rhoMin < 1e-12) rhoMax = rhoMin + 1e-9;
-  const dr = (rhoMax - rhoMin) / OZ_NR;
-  const occ = new Uint8Array(OZ_NR * OZ_NA);
-  const mark = (x, y) => {
-    const r = Math.hypot(x, y);
-    const k = Math.min(OZ_NR - 1, Math.max(0, Math.floor((r - rhoMin) / dr)));
-    let t = Math.atan2(y, x); if (t < 0) t += TAU;
-    const j = Math.min(OZ_NA - 1, Math.floor((t / TAU) * OZ_NA));
-    occ[k * OZ_NA + j] = 1;
-  };
-  for (let i = 0; i < pts.length; i++) {
-    const P = pts[i];
-    if (!P) continue;
-    mark(P[0], P[1]);
-    const Q = pts[i + 1];
-    if (!Q) continue;
-    // subdivide para não saltar anéis nem células angulares
-    const steps = Math.min(400, Math.ceil(Math.max(
-      Math.abs(Math.hypot(Q[0], Q[1]) - Math.hypot(P[0], P[1])) / (dr / 2),
-      Math.hypot(Q[0] - P[0], Q[1] - P[1]) / Math.max(1e-12, (Math.hypot(P[0], P[1]) * TAU) / OZ_NA / 2),
-      1)));
-    for (let s = 1; s < steps; s++) mark(P[0] + ((Q[0] - P[0]) * s) / steps, P[1] + ((Q[1] - P[1]) * s) / steps);
-  }
-  ozCache = { key, occ, rhoMin, rhoMax, dr };
-  return ozCache;
-}
-
-function ozSweptArea(F, a, b, theta, key, prepared = null) {
-  const c = prepared || ozPrepare(F, a, b, key);
-  const full = theta >= TAU - 1e-9;
-  if (full) return { area: Math.PI * (c.rhoMax ** 2 - c.rhoMin ** 2), exact: true, rhoMin: c.rhoMin, rhoMax: c.rhoMax };
-  const T = Math.round((theta / TAU) * OZ_NA);
-  let area = 0;
-  for (let k = 0; k < OZ_NR; k++) {
-    const rho = c.rhoMin + (k + 0.5) * c.dr;
-    const base = k * OZ_NA;
-    let last = -1e9, count = 0, any = false;
-    for (let j = 0; j < 2 * OZ_NA; j++) {
-      if (c.occ[base + (j % OZ_NA)]) { last = j; any = true; }
-      if (j >= OZ_NA && any && j - last <= T) count++;
-    }
-    area += rho * ((count / OZ_NA) * TAU) * c.dr;
-  }
-  return { area, exact: false, rhoMin: c.rhoMin, rhoMax: c.rhoMax };
-}
-
 // ------------------------------------------------------------------ métricas --
 //  Região R = { a ≤ x ≤ b, y entre 0 e f(x) } (entre o gráfico e o eixo Ox)
-//  roda um ângulo θ em torno do eixo escolhido.
+//  roda um ângulo θ em torno da reta y = c (eixo 'x') ou x = c (eixo 'y').
 
-export function computeMetrics({ f, df, a, b, axis, theta, key = '', surface = false }) {
+export function computeMetrics({ f, df, a, b, axis, theta, c = 0, surface = false }) {
   const out = {
-    axis, theta, a, b, surface,
+    axis, theta, a, b, c, surface,
     volume: NaN, area: NaN, areaKind: 'lateral',
     method: '', straddle: false, flat: false, exact: true,
     warnings: [], fracV: null, fracA: null,
   };
   if (!(b > a)) { out.warnings.push('O limite inferior a tem de ser menor do que o superior b.'); return out; }
-  const info = analyze(f, a, b);
+  const infA = a === -Infinity, infB = b === Infinity;
+  const A0 = infA ? Math.min(-10, b - 10) : a, B0 = infB ? Math.max(10, a + 10) : b;
+  const info = analyze(f, A0, B0);
   if (info.allBad) { out.warnings.push('A função não está definida em nenhum ponto de [a, b].'); return out; }
   if (info.someBad) out.warnings.push('f não está definida em todo o intervalo [a, b]; só a parte onde está definida gera sólido.');
-  if (info.infinite || info.spike) out.warnings.push('f toma valores muito grandes em [a, b] (possível assíntota): o integral pode divergir e o valor não ser fiável.');
 
   const F = safe(f), DF = safe(df);
-  const roots = findRoots(f, a, b);
-  const edges = findDomainEdges(f, a, b);
+  const roots = findRoots(f, A0, B0);
+  const edges = findDomainEdges(f, A0, B0);
   const breaks = uniqSorted([...roots, ...edges]);
+  const m = Math.max(0, 2 * (theta - Math.PI)); // medida angular onde as partes acima e abaixo do eixo se sobrepõem
+  // integral em [a, b] (impróprio se a ou b infinitos, ou com assíntotas)
+  const integ = (g, br) => {
+    if (infA || infB || info.infinite || info.spike) return improper(g, a, b, br, Math.max(1, Math.abs(B0 - A0)));
+    const I = integrate(g, a, b, { breaks: br });
+    return { value: I.value, divergent: false, improper: false };
+  };
 
   if (axis === 'x') {
-    out.method = 'discos';
-    const I = integrate((x) => { const y = F(x); return y * y; }, a, b, { breaks });
-    out.volume = notConverged(I) && (info.infinite || info.spike) ? Infinity : (theta / 2) * I.value;
-    const J = integrate((x) => { const y = F(x), s = DF(x); return Math.abs(y) * Math.sqrt(1 + s * s); }, a, b, { breaks });
-    out.area = notConverged(J) && (info.infinite || info.spike) ? Infinity : theta * J.value;
-  } else if (axis === 'y') {
+    out.method = c === 0 ? 'discos' : 'anilhas';
+    // fatia [min(0, f), max(0, f)] → coroas em torno de y = c
+    const g = (x) => {
+      const y = F(x);
+      const lo = Math.min(0, y), hi = Math.max(0, y);
+      let P = 0, M = 0, U = 0;
+      if (hi > c) { const r = Math.max(lo, c) - c, R = hi - c; P = R * R - r * r; }
+      if (lo < c) { const r = c - Math.min(hi, c), R = c - lo; M = R * R - r * r; }
+      // união: as duas coroas partem do eixo (r = 0) só se a fatia contiver c
+      U = lo < c && hi > c ? Math.max(P, M) : P + M;
+      return ((theta - m) / 2) * (P + M) + (m / 2) * U;
+    };
+    const br = uniqSorted([...breaks, ...findRoots((x) => F(x) - c, A0, B0)]);
+    if (c !== 0 && lo0(F, A0, B0, c)) out.straddle = true;
+    const IV = integ(g, br);
+    out.volume = IV.value; out.improperV = IV;
+    const J = integ((x) => { const y = F(x), s = DF(x); return Math.abs(y - c) * Math.sqrt(1 + s * s); }, br);
+    out.area = theta * J.value; out.improperA = J;
+  } else {
     out.method = 'cascas';
-    if (a >= 0 || b <= 0) {
-      const br = uniqSorted([...breaks, 0]);
-      const I = integrate((x) => Math.abs(x) * Math.abs(F(x)), a, b, { breaks: br });
-      const J = integrate((x) => { const s = DF(x); return Math.abs(x) * Math.sqrt(1 + s * s); }, a, b, { breaks: br });
-      const sing = info.infinite || info.spike;
-      out.volume = notConverged(I) && sing ? Infinity : theta * I.value;
-      out.area = notConverged(J) && sing ? Infinity : theta * J.value;
+    // translação: u = x − c
+    const Fc = (u) => F(u + c), DFc = (u) => DF(u + c);
+    const a1 = a - c, b1 = b - c;
+    const bc = breaks.map((x) => x - c);
+    if (a1 >= 0 || b1 <= 0) {
+      const br = uniqSorted([...bc, 0]);
+      const I = improperOr(integ, (u) => Math.abs(u) * Math.abs(Fc(u)), a1, b1, br, infA || infB || info.infinite || info.spike);
+      const J = improperOr(integ, (u) => { const s = DFc(u); return Math.abs(u) * Math.sqrt(1 + s * s); }, a1, b1, br, infA || infB || info.infinite || info.spike);
+      out.volume = theta * I.value; out.improperV = I;
+      out.area = theta * J.value; out.improperA = J;
     } else {
-      // As metades x<0 e x>0 de R rodam sobre a mesma zona: calcula-se o volume da união.
+      // As partes à esquerda e à direita do eixo rodam sobre a mesma zona: volume da união.
       out.straddle = true;
-      const R = Math.max(-a, b), rmid = Math.min(-a, b);
-      const m = Math.max(0, 2 * (theta - Math.PI)); // medida angular onde as duas metades se sobrepõem
+      const R = Math.max(-a1, b1), rmid = Math.min(-a1, b1);
       const g = (r) => {
-        const hasP = r <= b, hasM = r <= -a;
-        const yp = hasP ? F(r) : 0, ym = hasM ? F(-r) : 0;
+        const hasP = r <= b1, hasM = r <= -a1;
+        const yp = hasP ? Fc(r) : 0, ym = hasM ? Fc(-r) : 0;
         const Lp = Math.abs(yp), Lm = Math.abs(ym);
         let U = Lp + Lm;
         if (hasP && hasM) U = yp * ym >= 0 ? Math.max(Lp, Lm) : Lp + Lm;
         return r * ((theta - m) * (Lp + Lm) + m * U);
       };
       const rb = [rmid];
-      for (const x of breaks) rb.push(Math.abs(x));
-      const diff = (r) => F(r) - F(-r);
-      for (const r of findRoots(diff, 0, rmid, 400)) rb.push(r);
-      out.volume = integrate(g, 0, R, { breaks: uniqSorted(rb) }).value;
+      for (const x of bc) rb.push(Math.abs(x));
+      const diff = (r) => Fc(r) - Fc(-r);
+      if (Number.isFinite(rmid)) for (const r of findRoots(diff, 0, rmid, 400)) rb.push(r);
       const h = (r) => {
-        const hasP = r <= b, hasM = r <= -a;
-        const sp = hasP ? Math.sqrt(1 + DF(r) ** 2) : 0;
-        const sm = hasM ? Math.sqrt(1 + DF(-r) ** 2) : 0;
+        const hasP = r <= b1, hasM = r <= -a1;
+        const sp = hasP ? Math.sqrt(1 + DFc(r) ** 2) : 0;
+        const sm = hasM ? Math.sqrt(1 + DFc(-r) ** 2) : 0;
         let same = 0;
-        if (hasP && hasM) { const u = F(r), w = F(-r); if (Math.abs(u - w) <= 1e-9 * (1 + Math.abs(u))) same = 1; }
+        if (hasP && hasM) { const u = Fc(r), w = Fc(-r); if (Math.abs(u - w) <= 1e-9 * (1 + Math.abs(u))) same = 1; }
         return r * (theta * (sp + sm) - m * same * sp);
       };
-      out.area = integrate(h, 0, R, { breaks: uniqSorted(rb), maxIter: 600 }).value;
+      const sing = infA || infB || info.infinite || info.spike;
+      const IV = sing ? improper(g, 0, R, uniqSorted(rb), Math.max(1, R)) : { value: integrate(g, 0, R, { breaks: uniqSorted(rb) }).value };
+      const IA = sing ? improper(h, 0, R, uniqSorted(rb), Math.max(1, R)) : { value: integrate(h, 0, R, { breaks: uniqSorted(rb), maxIter: 600 }).value };
+      out.volume = IV.value; out.improperV = IV;
+      out.area = IA.value; out.improperA = IA;
     }
-  } else {
-    // Oz é perpendicular ao plano xOy da curva: a região roda dentro do próprio plano.
-    out.method = 'plano';
-    out.flat = true;
-    out.volume = 0;
-    out.areaKind = 'varrida';
-    const sw = surface
-      ? ozSweptArea(F, a, b, theta, null, ozPrepareCurve(f, a, b, key + '|curva|' + a + '|' + b))
-      : ozSweptArea(F, a, b, theta, key + '|' + a + '|' + b);
-    out.area = sw.area;
-    out.exact = sw.exact;
-    out.rhoMin = sw.rhoMin;
-    out.rhoMax = sw.rhoMax;
   }
-
-  // integral impróprio divergente (assíntota vertical em [a, b])
-  if (info.infinite || info.spike) {
-    if (!Number.isFinite(out.volume) || out.volume > 1e12) { out.volume = Infinity; out.divergentV = true; }
-    if (!Number.isFinite(out.area) || out.area > 1e12) { out.area = Infinity; out.divergentA = true; }
-  }
-  if (out.volume > 0) out.fracV = out.warnings.length ? null : piFraction(out.volume);
-  if (out.area > 0 && out.exact) out.fracA = out.warnings.length ? null : piFraction(out.area);
+  if (out.improperV && out.improperV.divergent) { out.volume = Infinity; out.divergentV = true; }
+  if (out.improperA && out.improperA.divergent) { out.area = Infinity; out.divergentA = true; }
+  if (!Number.isFinite(out.volume) && !Number.isNaN(out.volume)) { out.volume = Infinity; out.divergentV = true; }
+  if (!Number.isFinite(out.area) && !Number.isNaN(out.area)) { out.area = Infinity; out.divergentA = true; }
+  if (out.volume > 0 && Number.isFinite(out.volume)) out.fracV = out.warnings.length ? null : piFraction(out.volume);
+  if (out.area > 0 && Number.isFinite(out.area) && out.exact) out.fracA = out.warnings.length ? null : piFraction(out.area);
   return out;
+}
+
+function improperOr(integ, g, a, b, br, sing) {
+  if (sing || !Number.isFinite(a) || !Number.isFinite(b)) return improper(g, a, b, br, Math.max(1, Number.isFinite(b - a) ? b - a : 10));
+  return { value: integrate(g, a, b, { breaks: br }).value, divergent: false, improper: false };
+}
+// a fatia [min(0,f), max(0,f)] contém c em algum ponto?
+function lo0(F, a, b, c) {
+  for (let i = 0; i <= 200; i++) {
+    const y = F(a + ((b - a) * i) / 200);
+    if (Math.min(0, y) < c && Math.max(0, y) > c) return true;
+  }
+  return false;
+}
+
+// Integral impróprio de g em [a, b] (a, b podem ser ±∞; g pode explodir nas pontas):
+//  {value, divergent, improper, ends: [{at, p}]}, com p o expoente de g ~ |t|^p (∞) ou |t − t*|^p
+function growthAt(g, at, dir, inf, w = 1) {
+  const vals = [];
+  for (let k = 3; k <= 9; k++) {
+    const d = inf ? Math.pow(10, k) : w * Math.pow(10, -k);
+    const t = inf ? dir * d : at + dir * d;
+    vals.push([d, Math.abs(g(t))]);
+  }
+  const fin = vals.filter((q) => Number.isFinite(q[1]) && q[1] > 0);
+  if (fin.length < 3) return { p: NaN, zero: vals.every((q) => q[1] === 0), vals };
+  const [d1, v1] = fin[fin.length - 2], [d2, v2] = fin[fin.length - 1];
+  return { p: Math.log(v2 / v1) / Math.log(d2 / d1), zero: false, vals };
+}
+function cosInt(g, a, b) {
+  const w = b - a;
+  return integrate((u) => { const t = a + (w * (1 - Math.cos(Math.PI * u))) / 2; const v = g(t); return Number.isFinite(v) ? v * ((w * Math.PI) / 2) * Math.sin(Math.PI * u) : v; }, 0, 1, { relTol: 1e-11, maxIter: 800 });
+}
+export function improper(g, T0, T1, breaks = [], scale = 1) {
+  const pts = [T0, ...breaks.filter((b) => b > T0 && b < T1), T1];
+  let total = 0;
+  const info = { divergent: false, improper: false, ends: [] };
+  for (let i = 0; i < pts.length - 1; i++) {
+    let a = pts[i], b = pts[i + 1];
+    if (a === -Infinity || b === Infinity) {
+      info.improper = true;
+      const K = a === -Infinity ? Math.min(b, 0) - 10 * scale : Math.max(a, 0) + 10 * scale;
+      const dir = a === -Infinity ? -1 : 1;
+      const gr = growthAt(g, 0, dir, true);
+      info.ends.push({ at: dir * Infinity, p: gr.p, zero: gr.zero });
+      if (!gr.zero && !(gr.p < -1.02)) { info.divergent = true; return { value: Infinity, ...info }; }
+      const tail = integrate((u) => { if (u <= 0) return 0; const t = K / u; const v = g(dir * Math.abs(t)) * Math.abs(K) / (u * u); return Number.isFinite(v) ? v : 0; }, 0, 1, { relTol: 1e-10, maxIter: 600 }).value;
+      total += tail;
+      if (a === -Infinity) a = -Math.abs(K); else b = Math.abs(K);
+      if (!(b > a)) continue;
+    }
+    for (const [at, dir] of [[a, 1], [b, -1]]) {
+      const v = g(at + dir * (b - a) * 1e-9);
+      const mid = Math.abs(g(0.5 * (a + b)));
+      if (!Number.isFinite(v) || Math.abs(v) > 1e6 * (1 + (Number.isFinite(mid) ? mid : 0))) {
+        const gr = growthAt(g, at, dir, false, b - a);
+        info.improper = true;
+        info.ends.push({ at, p: gr.p });
+        if (!(gr.p > -0.98)) { info.divergent = true; return { value: Infinity, ...info }; }
+      }
+    }
+    total += cosInt(g, a, b).value;
+  }
+  return { value: total, ...info };
 }
 
 // ------------------------------------------------- limites por omissão --

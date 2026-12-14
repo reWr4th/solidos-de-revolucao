@@ -14,10 +14,11 @@ export const TAU = Math.PI * 2;
 // Rotação de um ponto (x, y, 0) de um ângulo φ em torno do eixo. (c, s) = (cos φ, sin φ)
 // Em Ox e Oy a curva roda primeiro para trás (z < 0): assim, com θ < 360°, a parte
 // que falta fica virada para quem vê e mostra o interior do sólido.
-export function rotator(axis) {
-  if (axis === 'x') return (x, y, c, s, out, o) => { out[o] = x; out[o + 1] = y * c; out[o + 2] = -y * s; };
-  if (axis === 'y') return (x, y, c, s, out, o) => { out[o] = x * c; out[o + 1] = y; out[o + 2] = -x * s; };
-  return (x, y, c, s, out, o) => { out[o] = x * c - y * s; out[o + 1] = x * s + y * c; out[o + 2] = 0; };
+// Rotação de (x, y) de um ângulo φ (c = cos φ, s = sen φ) em torno da reta y = k (eixo 'x')
+// ou x = k (eixo 'y'). Para vetores (normais) usa-se k = 0.
+export function rotator(axis, k = 0) {
+  if (axis === 'y') return (x, y, c, s, out, o) => { const u = x - k; out[o] = k + u * c; out[o + 1] = y; out[o + 2] = -u * s; };
+  return (x, y, c, s, out, o) => { const u = y - k; out[o] = x; out[o + 1] = k + u * c; out[o + 2] = -u * s; };
 }
 
 function percentile(sorted, p) {
@@ -26,7 +27,7 @@ function percentile(sorted, p) {
 }
 
 // Amostragem do perfil (curva) com zeros e fronteiras do domínio inseridos.
-export function sampleProfile(f, a, b, n, { splitX0 = false } = {}) {
+export function sampleProfile(f, a, b, n, { splitX0 = false, at = 0 } = {}) {
   const raw = [];
   for (let i = 0; i <= n; i++) {
     const x = a + ((b - a) * i) / n;
@@ -47,9 +48,9 @@ export function sampleProfile(f, a, b, n, { splitX0 = false } = {}) {
     if (i > 0) {
       const [xp, yp] = raw[i - 1];
       const okp = Number.isFinite(yp);
-      if (splitX0 && xp < 0 && x > 0) {
-        const y0 = f(0);
-        push(0, Number.isFinite(y0) ? clamp(y0) : 0);
+      if (splitX0 && xp < at && x > at) {
+        const y0 = f(at);
+        push(at, Number.isFinite(y0) ? clamp(y0) : 0);
       }
       if (ok !== okp) {
         // fronteira do domínio: bisseção
@@ -171,32 +172,33 @@ function meshLines(f, prof, rot, a, b, theta, full, YMAX) {
 
 // Constrói tudo o que a vista 3D precisa. res: 1 (baixa), 2 (média), 3 (alta)
 // surface = true: superfície de revolução (só a casca gerada pela curva).
-export function buildSolid({ f, a, b, axis, theta, res = 2, surface = false }) {
+export function buildSolid({ f, a, b, axis, theta, c = 0, res = 2, surface = false }) {
   const full = theta >= TAU - 1e-9;
   const nx = [0, 80, 160, 320][res] || 160;
   const nTfull = [0, 48, 96, 160][res] || 96;
   const nT = full ? nTfull : Math.max(6, Math.ceil((nTfull * theta) / TAU));
-  const straddle = a < 0 && b > 0;
-  const prof = sampleProfile(f, a, b, nx, { splitX0: axis !== 'x' && straddle });
-  const rot = rotator(axis);
+  const straddle = axis === 'y' && a < c && b > c;
+  const prof = sampleProfile(f, a, b, nx, { splitX0: straddle, at: c });
+  const rot = rotator(axis, c);
   const { xs, ys } = prof;
   const ya = ys[0], yb = ys[ys.length - 1];
   const sw = (X, Y) => sweep(X, Y, rot, theta, nT, full);
 
-  const flip = axis === 'y' ? (i) => xs[i] + xs[i + 1] < 0 : null;
+  const flip = axis === 'y' ? (i) => xs[i] + xs[i + 1] < 2 * c : null;
   const lateral = sweep(xs, ys, rot, theta, nT, full, flip);
   const endParts = [];
   if (!surface) {
     if (ya) endParts.push(sw([a, a], [0, ya]));
     if (yb) endParts.push(sw([b, b], [0, yb]));
-    if (axis !== 'x') {
-      if (straddle) { endParts.push(sw([a, 0], [0, 0])); endParts.push(sw([0, b], [0, 0])); }
+    // base y = 0: gera superfície se não estiver sobre o eixo
+    if (axis === 'y') {
+      if (straddle) { endParts.push(sw([a, c], [0, 0])); endParts.push(sw([c, b], [0, 0])); }
       else endParts.push(sw([a, b], [0, 0]));
-    }
+    } else if (c !== 0) endParts.push(sw([a, b], [0, 0]));
   }
   const ends = merge(endParts);
   let caps = null;
-  if (!surface && (!full || axis === 'z')) caps = merge([regionFace(xs, ys, rot, 0), full ? null : regionFace(xs, ys, rot, theta)]);
+  if (!surface && !full) caps = merge([regionFace(xs, ys, rot, 0), regionFace(xs, ys, rot, theta)]);
   // bordas da casca: circunferências (ou arcos) descritas pelos extremos da curva
   const rims = [];
   if (surface) {
@@ -225,15 +227,14 @@ export function buildSolid({ f, a, b, axis, theta, res = 2, surface = false }) {
   const rM = Math.max(top <= 4 * p95 + 1e-9 ? top : 4 * p95, 1e-6);
   const lo = sortedY[0], hi = sortedY[sortedY.length - 1];
   let min, max;
-  if (axis === 'x') { min = [a, -rM, -rM]; max = [b, rM, rM]; }
-  else if (axis === 'y') {
-    const X = Math.max(Math.abs(a), Math.abs(b));
-    min = [-X, Math.min(0, Math.max(lo, -rM)), -X];
-    max = [X, Math.max(0, Math.min(hi, rM)), X];
+  if (axis === 'x') {
+    // distância máxima ao eixo y = c (a região vai de 0 a f)
+    const R = Math.max(Math.abs(c), Math.abs(Math.max(lo, -rM) - c), Math.abs(Math.min(hi, rM) - c), 1e-6);
+    min = [a, c - R, -R]; max = [b, c + R, R];
   } else {
-    let r = Math.max(Math.abs(a), Math.abs(b));
-    for (let i = 0; i < xs.length; i++) r = Math.max(r, Math.hypot(xs[i], Math.min(Math.abs(ys[i]), rM)));
-    min = [-r, -r, 0]; max = [r, r, 0];
+    const X = Math.max(Math.abs(a - c), Math.abs(b - c));
+    min = [c - X, Math.min(0, Math.max(lo, -rM)), -X];
+    max = [c + X, Math.max(0, Math.min(hi, rM)), X];
   }
   return {
     full, nT, prof, lateral, ends, caps, mesh, curve0, curveT, rims, surface,

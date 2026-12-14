@@ -37,6 +37,7 @@
     <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
     <symbol id="i-video" viewBox="0 0 24 24"><rect x="2.5" y="6" width="13.5" height="12" rx="2.2"/><path d="m16 10.2 5.5-3.2v10l-5.5-3.2z"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3.5v11.5M7.2 10.4 12 15.2l4.8-4.8"/><path d="M4.5 19.5h15"/></symbol>
+    <symbol id="i-int" viewBox="0 0 24 24"><path d="M14.6 4.3c-.45-1-1.25-1.5-2.2-1.3-1.35.3-1.75 1.75-1.85 3.15l-.65 11.7c-.1 1.4-.5 2.85-1.85 3.15-.95.2-1.75-.3-2.2-1.3"/><path d="M15.5 10.5h5M15.5 14.5h5"/></symbol>
     <symbol id="i-cyl" viewBox="0 0 24 24"><ellipse cx="7" cy="8.5" rx="3.6" ry="1.5"/><path d="M3.4 8.5v9.5c0 .85 1.6 1.5 3.6 1.5s3.6-.65 3.6-1.5V8.5"/><ellipse cx="17" cy="12.5" rx="3.6" ry="1.5"/><path d="M13.4 12.5V18c0 .85 1.6 1.5 3.6 1.5s3.6-.65 3.6-1.5v-5.5"/></symbol>
     <symbol id="i-restart" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.2v4.6h4.6"/></symbol>
     <symbol id="i-prev" viewBox="0 0 24 24"><path d="M6.5 5.5v13"/><path d="M18.5 6 9.5 12l9 6z" fill="currentColor"/></symbol>
@@ -80,24 +81,31 @@
         <div class="alg-item alg-input-row">
           <div class="alg-dotcol"><span class="plus">+</span></div>
           <div class="alg-main">
-            <input id="entrada" class="alg-input" placeholder="Entrada…" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Entrada: escreve a função geradora y = f(x)">
+            <input id="entrada" class="alg-input" placeholder="Entrada…" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Entrada: escreve a função geradora y = f(x) ou uma região com desigualdades">
             <div id="entradaErr" class="alg-err" role="alert"></div>
           </div>
         </div>
       </section>
 
       <div id="onboard" class="onboard">
-        <div class="step-h"><span class="num">1</span><span>Escreve a <b>função geradora</b> y = f(x) na Entrada e carrega <kbd>Enter</kbd>.</span></div>
-        <div class="ex-label">Exemplos — toca para experimentar</div>
+        <div class="step-h"><span class="num">1</span><span>Escreve a <b>função geradora</b> y = f(x) ou uma <b>região</b> (desigualdades separadas por <code>;</code>) na Entrada e carrega <kbd>Enter</kbd>.</span></div>
+        <div class="ex-label">Funções — toca para experimentar</div>
         <div class="chips" id="exChips">
           <button data-ex="x^2 - x + 2">x² − x + 2</button>
           <button data-ex="sqrt(4 - x^2)">√(4 − x²) · esfera</button>
           <button data-ex="sqrt(x)">√x · paraboloide</button>
           <button data-ex="4ln(x+1) - 0.2sen(2x)">4 ln(x+1) − 0.2 sen(2x)</button>
           <button data-ex="x/2">x/2 · cone</button>
-          <button data-ex="sen(x) + 1.5">sen(x) + 1.5</button>
+          <button data-ex="1/x; x > 1">1/x; x &gt; 1 · trompa de Gabriel</button>
         </div>
-        <div class="syntax">Sintaxe: <code>x^2</code> <code>2x</code> <code>sqrt(x)</code> <code>sen(x)</code> <code>tg(x)</code> <code>ln(x)</code> <code>e^x</code> <code>|x|</code> <code>pi</code></div>
+        <div class="ex-label">Regiões</div>
+        <div class="chips" id="exChipsReg">
+          <button data-ex="y > x^2 + 1; y < 3">y &gt; x² + 1; y &lt; 3</button>
+          <button data-ex="x^2 + y^2 < 10">x² + y² &lt; 10 · esfera</button>
+          <button data-ex="x^2 + (y - 3)^2 < 1">x² + (y − 3)² &lt; 1 · toro</button>
+          <button data-ex="0 < x < 2; 0 < y < x^2">0 &lt; x &lt; 2; 0 &lt; y &lt; x²</button>
+        </div>
+        <div class="syntax">Sintaxe: <code>x^2</code> <code>2x</code> <code>sqrt(x)</code> <code>sen(x)</code> <code>ln(x)</code> <code>e^x</code> <code>|x|</code> <code>pi</code> · regiões: <code>&lt;</code> <code>&gt;</code> <code>&lt;=</code> <code>&gt;=</code> e <code>;</code> entre condições · limites de uma função: <code>x^2; 0 &lt; x &lt; 2</code></div>
       </div>
 
       <section class="sec" id="solidSec" hidden>
@@ -107,7 +115,7 @@
           <span class="mt-text"><b>Superfície de revolução</b><small>Só a casca gerada pela curva: sem bases nem interior</small></span>
         </label>
         <div class="field" id="genField" hidden>
-          <label for="genSel">Função geradora</label>
+          <label for="genSel">Geradora (função ou região)</label>
           <select id="genSel" class="inp"></select>
         </div>
         <div class="field">
@@ -115,10 +123,19 @@
           <div class="seg" id="axisSeg" role="radiogroup" aria-labelledby="axisLbl">
             <button data-axis="x" role="radio"><span class="ax-name"><i class="axdot" style="background:var(--ax-x)"></i>Ox</span><span class="ax-sub">discos</span></button>
             <button data-axis="y" role="radio"><span class="ax-name"><i class="axdot" style="background:var(--ax-y)"></i>Oy</span><span class="ax-sub">cascas</span></button>
-            <button data-axis="z" role="radio"><span class="ax-name"><i class="axdot" style="background:var(--ax-z)"></i>Oz</span><span class="ax-sub">plano</span></button>
           </div>
+          <div class="axis-eq">
+            <label for="inC" id="axEqLbl">Reta do eixo</label>
+            <div class="axis-eq-row"><span class="axis-eq-v mono" id="axEqVar">y</span><span class="axis-eq-s">=</span><input id="inC" class="inp mono" inputmode="text" autocomplete="off" spellcheck="false" aria-describedby="evC"></div>
+            <div class="eval" id="evC"></div>
+          </div>
+          <div class="hint" id="axHint"></div>
         </div>
-        <div class="field">
+        <div class="field" id="regField" hidden>
+          <div class="lbl">Limites</div>
+          <div class="hint" id="regInfo"></div>
+        </div>
+        <div class="field" id="limField">
           <div class="two">
             <div>
               <label for="inA">Limite inferior <i>a</i></label>
@@ -133,7 +150,7 @@
           </div>
           <div class="slider-row"><span class="sl-tag">a</span><input type="range" id="slA" aria-label="Limite inferior a"></div>
           <div class="slider-row"><span class="sl-tag">b</span><input type="range" id="slB" aria-label="Limite superior b"></div>
-          <div class="hint">Também podes arrastar os pontos <b>a</b> e <b>b</b> no gráfico. Aceita <code>pi</code>, <code>2pi/3</code>, <code>sqrt(2)</code>…</div>
+          <div class="hint">Também podes arrastar os pontos <b>a</b> e <b>b</b> no gráfico. Aceita <code>pi</code>, <code>2pi/3</code>, <code>sqrt(2)</code>… e <code>inf</code> / <code>-inf</code> (integral impróprio).</div>
         </div>
         <div class="field">
           <label for="inT">Ângulo de rotação θ</label>
@@ -163,7 +180,8 @@
       <section class="sec" id="resSec" hidden>
         <h2 class="sec-h"><span class="num">3</span>Propriedades métricas</h2>
         <div class="res">
-          <div class="res-row"><span>Intervalo [a, b]</span><b id="rInt" class="mono"></b></div>
+          <div class="res-row"><span id="rIntK">Intervalo [a, b]</span><b id="rInt" class="mono"></b></div>
+          <div class="res-row"><span>Eixo de rotação</span><b id="rAxis" class="mono"></b></div>
           <div class="res-row"><span>Ângulo θ</span><b id="rAng" class="mono"></b></div>
           <div class="res-row big" id="rVolRow"><span>Volume</span><b id="rVol" class="mono"></b></div>
           <div class="res-row"><span id="rAreaK">Área lateral</span><b id="rArea" class="mono"></b></div>
@@ -171,6 +189,8 @@
         <div class="formula" id="rFormula"></div>
         <div id="rWarn"></div>
         <button class="btn-secondary block" id="btnMethod"><svg class="ic"><use href="#i-cyl"/></svg><span>Ver como se calcula (cilindros)</span></button>
+        <div class="hint m-block" id="methodHint" hidden></div>
+        <button class="btn-secondary block" id="btnInt"><svg class="ic"><use href="#i-int"/></svg><span id="btnIntTxt">Ver integração do volume e da área</span></button>
       </section>
 
       <section class="sec" id="methodSec" hidden>
@@ -192,6 +212,7 @@
             <label class="tg"><input type="checkbox" data-look="curve"><span>Curva geradora</span></label>
             <label class="tg"><input type="checkbox" data-look="axes"><span>Eixos</span></label>
             <label class="tg"><input type="checkbox" data-look="grid"><span>Grelha</span></label>
+            <label class="tg"><input type="checkbox" data-look="rotAxis"><span>Eixo de rotação</span></label>
           </div>
           <div class="field">
             <label for="slOp">Opacidade</label>
@@ -254,9 +275,7 @@
         <button data-preset="side" title="Ao longo do eixo x">Lado</button>
         <button data-preset="top" title="De cima">Cima</button>
       </div>
-      <div class="notice" id="ozNotice" hidden>
-        <b>Eixo Oz ⟂ plano xOy.</b> A região roda dentro do próprio plano da curva e varre uma <b>região plana</b> — não há sólido (volume 0). Para um sólido "em pé", usa o eixo Oy.
-      </div>
+      <div class="notice" id="notice3d" hidden></div>
       <div class="empty3d" id="empty3d">Escreve uma função na Entrada para gerar o sólido (ou a superfície) de revolução.</div>
       <div class="anim-row" id="animRow">
         <button class="anim-btn" id="btnAnim3d"><svg class="ic"><use href="#i-play"/></svg><span>Animar rotação</span></button>
@@ -291,27 +310,41 @@
   <div class="help-h"><h2>Como usar</h2><button class="icon-btn" id="helpClose" aria-label="Fechar"><svg class="ic"><use href="#i-close"/></svg></button></div>
   <div class="help-body">
     <ol class="help-steps">
-      <li><b>Função geradora.</b> Escreve <code>y = f(x)</code> na Entrada (por ex. <code>x^2 - x + 2</code> ou <code>f(x) = sqrt(x)</code>) e carrega Enter. Clica numa função da lista para a editar; o círculo colorido mostra/esconde.</li>
-      <li><b>Eixo de rotação.</b> Ox (método dos discos), Oy (método das cascas cilíndricas) ou Oz. A curva está no plano xOy, por isso Oz é perpendicular a esse plano: a região roda dentro do próprio plano e o resultado é uma região plana (volume 0).</li>
-      <li><b>Limites a e b.</b> Escreve-os (aceita <code>pi</code>, <code>2pi/3</code>, <code>sqrt(2)</code>), usa os cursores ou arrasta os pontos a e b no gráfico 2D.</li>
+      <li><b>Função geradora.</b> Escreve <code>y = f(x)</code> na Entrada (por ex. <code>x^2 - x + 2</code> ou <code>f(x) = sqrt(x)</code>) e carrega Enter. Podes juntar os limites depois de <code>;</code>: <code>x^2; 0 &lt; x &lt; 2</code>. Clica numa função da lista para a editar; o círculo colorido mostra/esconde.</li>
+      <li><b>Região geradora.</b> Em vez de uma função, escreve uma região com desigualdades em x e y, separadas por <code>;</code>: a região é a parte do plano que cumpre todas. Por ex. <code>x^2 + y^2 &lt; 10</code> (um círculo) ou <code>y &gt; x^2 + 1; y &lt; 3</code> (entre a parábola e a reta y = 3). Também se aceita <code>y &gt; x^2 + 1 {y &lt; 3}</code>, cadeias como <code>0 &lt; x &lt; 2</code> e <code>≤</code>/<code>≥</code> (<code>&lt;=</code>/<code>&gt;=</code>). A fronteira estrita (&lt;, &gt;) desenha-se a tracejado.</li>
+      <li><b>Eixo de rotação.</b> Paralelo a Ox (a reta <code>y = c</code>, por omissão <code>y = 0</code>) ou paralelo a Oy (a reta <code>x = c</code>, por omissão <code>x = 0</code>). Como as funções e as regiões estão no plano xOy, o eixo tem de estar nesse plano. Na secção "Aspeto do sólido 3D", a caixa "Eixo de rotação" destaca o eixo no 3D.</li>
+      <li><b>Limites a e b</b> (só para funções). Escreve-os (aceita <code>pi</code>, <code>2pi/3</code>, <code>sqrt(2)</code>, <code>inf</code>), usa os cursores ou arrasta os pontos a e b no gráfico 2D. Com <code>inf</code> o integral é impróprio: verifica-se se converge.</li>
       <li><b>Ângulo θ.</b> De 1° a 360° (por ex. 240° para ver o interior). O botão ▶ anima a rotação; em "Duração da rotação" escolhes quanto tempo demora (de 0,5 s a 120 s), por exemplo 1 s para uma rotação quase instantânea ou 30 s para veres o sólido a formar-se devagar.</li>
       <li><b>Vídeo ou GIF.</b> O botão "Vídeo" (ou "Transferir vídeo da rotação") grava a rotação de 0° até θ com a duração escolhida e o aspeto atual (grelha, eixos, malha, cores, tema) e transfere um vídeo MP4 ou um GIF animado.</li>
-      <li><b>Método dos cilindros.</b> O botão "Método" mostra de onde vêm as fórmulas: começa com um só cilindro (em Oy, uma casca cilíndrica), que a cada 0,5 s se divide em dois, até 1024 peças; depois os topos suavizam-se em troncos de cone e revela-se o sólido. A soma dos volumes das peças aproxima-se do volume exato. Para a área, os cilindros não chegam: só a soma das áreas dos troncos de cone se aproxima da área da superfície. "Transferir" guarda a ilustração em vídeo ou GIF (na superfície, de um ângulo que mostra que é oca).</li>
+      <li><b>Método dos cilindros.</b> O botão "Método" (para funções, com o eixo y = 0 ou x = 0 e limites finitos) mostra de onde vêm as fórmulas: começa com um só cilindro (em Oy, uma casca cilíndrica), que a cada 0,5 s se divide em dois, até 1024 peças; depois os topos suavizam-se em troncos de cone e revela-se o sólido. A soma dos volumes das peças aproxima-se do volume exato. Para a área, os cilindros não chegam: só a soma das áreas dos troncos de cone se aproxima da área da superfície. "Transferir" guarda a ilustração em vídeo ou GIF (na superfície, de um ângulo que mostra que é oca).</li>
       <li><b>Sólido ou superfície.</b> Com "Superfície de revolução" ativo, só a curva roda: obténs a casca (sem bases nem interior). Por fora tem a cor escolhida e por dentro um tom mais claro; mostra-se a área da superfície.</li>
+      <li><b>Integração passo a passo.</b> O botão "Ver integração…" monta o integral do volume e da área (com R, o raio maior, e r, o raio menor), encontra a primitiva e calcula-a nos limites, com o valor exato quando existe. Nos integrais impróprios (limites infinitos ou assíntotas) mostra o limite e diz se o volume ou a área são finitos.</li>
     </ol>
     <h3>O que é calculado</h3>
-    <p>A região R é limitada pelo gráfico de f, pelo eixo Ox e pelas retas x = a e x = b (a zona sombreada no gráfico). Rodando R um ângulo θ (em radianos):</p>
+    <p>Com uma função, a região geradora é limitada pelo gráfico de f, pelo eixo Ox e pelas retas x = a e x = b (a zona sombreada no gráfico); com uma região, é a própria região. Rodando-a um ângulo θ (em radianos):</p>
     <ul>
-      <li>em torno de Ox: <span class="mf">V = (θ/2) ∫ f(x)² dx</span> e área lateral <span class="mf">A = θ ∫ |f(x)| √(1 + f′(x)²) dx</span>;</li>
-      <li>em torno de Oy: <span class="mf">V = θ ∫ |x|·|f(x)| dx</span> e <span class="mf">A = θ ∫ |x| √(1 + f′(x)²) dx</span>. Se [a, b] contém o 0, as duas metades sobrepõem-se e calcula-se o volume da união;</li>
-      <li>com θ = 360° obtêm-se as fórmulas habituais (π ∫ f² dx e 2π ∫ x f dx).</li>
-      <li>no modo superfície roda só o gráfico de f entre a e b; a área da superfície é a área lateral acima.</li>
+      <li>em torno de <code>y = c</code> (paralelo a Ox): cada fatia vertical gera um disco ou uma anilha, <span class="mf">V = (θ/2) ∫ [R(x)² − r(x)²] dx</span>, com R a distância ao eixo do ponto da fatia mais afastado e r a do mais próximo (r = 0 se a fatia toca o eixo). Para uma função e c = 0: <span class="mf">V = (θ/2) ∫ f(x)² dx</span>;</li>
+      <li>em torno de <code>x = c</code> (paralelo a Oy): para uma função, cascas cilíndricas <span class="mf">V = θ ∫ |x − c|·|f(x)| dx</span>; para uma região, anilhas em fatias horizontais <span class="mf">V = (θ/2) ∫ [R(y)² − r(y)²] dy</span>. Se a região está dos dois lados do eixo, as duas partes sobrepõem-se e calcula-se o volume da união;</li>
+      <li>área da superfície gerada por uma curva: <span class="mf">A = θ ∫ ρ ds</span>, com ρ a distância ao eixo e ds = √(1 + f′(x)²) dx; numa região roda toda a fronteira;</li>
+      <li>com θ = 360° obtêm-se as fórmulas habituais (π ∫ (R² − r²) dx e 2π ∫ x f dx).</li>
     </ul>
-    <p>Os integrais são calculados numericamente com alta precisão. Quando o resultado é um múltiplo racional de π, mostra-se também essa forma (por ex. ≈ 176π/15).</p>
+    <p>Os integrais são calculados numericamente com alta precisão. Quando o resultado é um múltiplo racional de π, mostra-se também essa forma (por ex. ≈ 176π/15). Os integrais impróprios (intervalo infinito ou função que tende para ∞) são verificados: se divergirem, o volume ou a área são infinitos.</p>
     <h3>Sintaxe</h3>
     <p><code>+ − * / ^</code>, multiplicação implícita (<code>2x</code>, <code>3sen x</code>, <code>(x+1)(x−1)</code>), <code>sen</code> <code>cos</code> <code>tg</code> <code>cotg</code> <code>arcsen</code> <code>arccos</code> <code>arctg</code> <code>ln</code> <code>log</code> (base 10) <code>log(b, x)</code> <code>exp</code> <code>e^x</code> <code>sqrt</code>/<code>raiz</code> <code>cbrt</code> <code>nroot(x, n)</code> <code>|x|</code>/<code>abs</code> <code>pi</code>. Decimais com ponto (<code>0.5</code>) ou vírgula sem espaços (<code>0,5</code>).</p>
     <h3>Navegação</h3>
     <p><b>2D:</b> arrastar desloca, a roda do rato (ou dois dedos) faz zoom. <b>3D:</b> arrastar roda a câmara, botão direito (ou dois dedos) desloca, a roda faz zoom. O botão "Partilhar" copia uma ligação com a função e os parâmetros atuais.</p>
+  </div>
+</dialog>
+
+<dialog id="intDlg" class="help idlg" aria-labelledby="iTitle">
+  <div class="help-h"><h2 id="iTitle">Integração passo a passo</h2><button class="icon-btn" id="iClose" aria-label="Fechar"><svg class="ic"><use href="#i-close"/></svg></button></div>
+  <div class="help-body">
+    <p class="v-sum ig-sum" id="iSummary"></p>
+    <div class="seg seg-sm itabs" id="iTabs" role="tablist" aria-label="Integral a mostrar">
+      <button data-it="volume" role="tab" id="iTabV">Volume<small>V do sólido</small></button>
+      <button data-it="area" role="tab" id="iTabA">Área<small>A da superfície</small></button>
+    </div>
+    <div class="ig" id="iBody" role="tabpanel"></div>
   </div>
 </dialog>
 

@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { buildSolid, rotator, TAU } from './geometry.js';
+import { buildRegionSolid } from './region3d.js';
 import { buildMethodGeometry, methodSteps } from './method3d.js';
 import { phaseAt } from './method.js';
 
@@ -13,7 +14,6 @@ import { phaseAt } from './method.js';
 const PERSP = {
   x: new THREE.Vector3(0.95, 0.62, 1.25).normalize(),
   y: new THREE.Vector3(0.75, 0.85, 1.4).normalize(),
-  z: new THREE.Vector3(0.6, 0.45, 1.5).normalize(),
 };
 const PRESETS = {
   front: new THREE.Vector3(0, 0, 1),
@@ -210,9 +210,9 @@ export class View3D {
     this.renderer.localClippingEnabled = true;
     this.method = null;
     this.axisMats = {};
-    for (const k of ['x', 'y', 'z']) this.axisMats[k] = { line: new THREE.LineBasicMaterial(), solid: new THREE.MeshBasicMaterial() };
+    for (const k of ['x', 'y', 'z']) this.axisMats[k] = { line: new THREE.LineBasicMaterial(), solid: new THREE.MeshBasicMaterial(), glow: new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.2, depthWrite: false }) };
     this.theme = { bg: '#ffffff', grid: '#d4d4d4', gridMinor: '#ececec', tick: '#333', ax: { x: '#e53935', y: '#2e9e44', z: '#1e6fd9' }, dark: false };
-    this.look = { solid: true, mesh: false, curve: true, caps: true, axes: true, grid: true, opacity: 1, color: '#3b82f6' };
+    this.look = { solid: true, mesh: false, curve: true, caps: true, axes: true, grid: true, rotAxis: false, opacity: 1, color: '#3b82f6' };
     this.data = null;
     this.dirty = true;
     this.preset = 'persp';
@@ -257,7 +257,7 @@ export class View3D {
   scaleLabels(refH = this.h) {
     if (!refH) return;
     const k = (2 * Math.tan(((this.camera.fov / 2) * Math.PI) / 180)) / refH;
-    for (const s of this.gLabels.children) s.scale.set(s.userData.px[0] * k, s.userData.px[1] * k, 1);
+    for (const s of [...this.gLabels.children, ...this.gHelp.children.filter((o) => o.isSprite)]) s.scale.set(s.userData.px[0] * k, s.userData.px[1] * k, 1);
   }
 
   setTheme(t) {
@@ -269,6 +269,7 @@ export class View3D {
     for (const k of ['x', 'y', 'z']) {
       this.axisMats[k].line.color.set(t.ax[k]);
       this.axisMats[k].solid.color.set(t.ax[k]);
+      this.axisMats[k].glow.color.set(t.ax[k]);
     }
     this.hemi.groundColor.set(t.dark ? 0x2a3246 : 0x47526a);
     this.applyLook();
@@ -320,7 +321,7 @@ export class View3D {
       this.dirty = true;
       return;
     }
-    const sol = buildSolid(d);
+    const sol = d.R ? buildRegionSolid(d) : buildSolid(d);
     this.solid = sol;
     this.buildAxes(sol.bounds, d.axis);
     this.buildSolidMeshes(sol, d);
@@ -340,24 +341,23 @@ export class View3D {
   buildSolidMeshes(sol, d) {
     this.clearGroup(this.gSolid);
     this.clearGroup(this.gHelp);
-    const flat = d.axis === 'z';
     const r = this.tubeR;
     const add = (g, o, tag) => { if (o) { o.userData.tag = tag; g.add(o); } };
 
-    if (d.surface && !flat) {
+    if (d.surface) {
       const g = geom(sol.lateral, true);
       add(this.gSolid, new THREE.Mesh(g, this.mats.shellOut), 'solid');
       add(this.gSolid, new THREE.Mesh(g, this.mats.shellIn), 'solid');
     } else {
-      add(this.gSolid, new THREE.Mesh(geom(sol.lateral, !flat), flat ? this.mats.flat : this.mats.lateral), 'solid');
+      add(this.gSolid, new THREE.Mesh(geom(sol.lateral, true), this.mats.lateral), 'solid');
     }
     for (const rim of sol.rims || []) {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(rim, 3));
       add(this.gSolid, new THREE.Line(g, this.mats.rim), 'solid');
     }
-    if (sol.ends.idx.length) add(this.gSolid, new THREE.Mesh(geom(sol.ends, !flat), flat ? this.mats.flat : this.mats.ends), 'solid');
-    if (sol.caps && sol.caps.idx.length) add(this.gSolid, new THREE.Mesh(geom(sol.caps, !flat), flat ? this.mats.flat : this.mats.caps), flat ? 'solid' : 'caps');
+    if (sol.ends.idx.length) add(this.gSolid, new THREE.Mesh(geom(sol.ends, true), this.mats.ends), 'solid');
+    if (sol.caps && sol.caps.idx.length) add(this.gSolid, new THREE.Mesh(geom(sol.caps, true), this.mats.caps), 'caps');
 
     const mg = new THREE.BufferGeometry();
     mg.setAttribute('position', new THREE.BufferAttribute(sol.mesh, 3));
@@ -365,8 +365,9 @@ export class View3D {
 
     this.mats.curve0.color.set(d.fnColor || '#1e7d6f');
     this.mats.outline.color.set(d.fnColor || '#1e7d6f');
-    add(this.gSolid, tube(sol.curve0, r, this.mats.curve0), 'curve');
-    if (sol.curveT) add(this.gSolid, tube(sol.curveT, r * 0.92, this.mats.curveT), 'curveT');
+    // curva geradora (uma polilinha; numa região, várias: a fronteira)
+    for (const pl of Array.isArray(sol.curve0) ? sol.curve0 : [sol.curve0]) if (pl && pl.length >= 6) add(this.gSolid, tube(pl, r, this.mats.curve0), 'curve');
+    if (sol.curveT) for (const pl of Array.isArray(sol.curveT) ? sol.curveT : [sol.curveT]) if (pl && pl.length >= 6) add(this.gSolid, tube(pl, r * 0.92, this.mats.curveT), 'curveT');
     const outl = (arr) => {
       for (const seg of arr) {
         const g = new THREE.BufferGeometry();
@@ -377,48 +378,68 @@ export class View3D {
     outl(sol.outline0);
     if (sol.outlineT) outl(sol.outlineT);
 
-    // eixo de rotação em destaque + seta circular no sentido da rotação
+    // eixo de rotação (reta y = c ou x = c) + seta circular no sentido da rotação
     const ax = d.axis;
+    const c = d.c || 0;
     const L = this.L;
+    const placeAxis = (mesh) => {
+      if (ax === 'x') { mesh.rotation.z = Math.PI / 2; mesh.position.set(0, c, 0); } else mesh.position.set(c, 0, 0);
+      return mesh;
+    };
+    // versão discreta (com os eixos) e versão em destaque (caixa "Eixo de rotação")
     const cylR = L * 0.0042;
-    const cyl = new THREE.Mesh(new THREE.CylinderGeometry(cylR, cylR, 2 * L, 12, 1), this.axisMats[ax].solid);
-    if (ax === 'x') cyl.rotation.z = Math.PI / 2;
-    if (ax === 'z') cyl.rotation.x = Math.PI / 2;
-    add(this.gHelp, cyl, 'axes');
-
+    add(this.gHelp, placeAxis(new THREE.Mesh(new THREE.CylinderGeometry(cylR, cylR, 2 * L, 12, 1), this.axisMats[ax].solid)), 'axes');
+    const hiR = L * 0.0072;
+    add(this.gHelp, placeAxis(new THREE.Mesh(new THREE.CylinderGeometry(hiR, hiR, 2.3 * L, 16, 1), this.axisMats[ax].solid)), 'rotaxis');
+    add(this.gHelp, placeAxis(new THREE.Mesh(new THREE.CylinderGeometry(hiR * 2.4, hiR * 2.4, 2.3 * L, 20, 1), this.axisMats[ax].glow)), 'rotaxis');
+    // pontas em seta nos dois sentidos
+    for (const sgn of [1, -1]) {
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(L * 0.022, L * 0.06, 18), this.axisMats[ax].solid);
+      const tipPos = 1.15 * L + L * 0.03;
+      if (ax === 'x') { cone.position.set(sgn * tipPos, c, 0); cone.rotation.z = -sgn * Math.PI / 2; }
+      else { cone.position.set(c, sgn * tipPos, 0); if (sgn < 0) cone.rotation.z = Math.PI; }
+      add(this.gHelp, cone, 'rotaxis');
+    }
     const bmax = sol.bounds.max;
-    const R = L * 0.07;
-    const rot = rotator(ax);
+    const Rr = L * 0.07;
+    const pos0 = ax === 'x' ? Math.min(bmax[0] + L * 0.14, L * 0.88) : Math.min(bmax[1] + L * 0.13, L * 0.88);
+    // etiqueta junto à seta circular
+    const fc = (v) => { const t = String(+v.toFixed(4)); return t.startsWith('-') ? '−' + t.slice(1) : t; };
+    const eqTxt = ax === 'x' ? `y = ${fc(c)}` : `x = ${fc(c)}`;
+    const lbl = textSprite('eixo de rotação: ' + eqTxt, { halo: this.theme.bg, bias: L * 0.06, color: this.theme.ax[ax], font: '600 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif', px: 13 });
+    if (ax === 'x') { lbl.center.set(0.5, 0); lbl.position.set(pos0, c + Rr + L * 0.035, 0); }
+    else { lbl.center.set(0, 0.5); lbl.position.set(c + Rr + L * 0.035, pos0, 0); }
+    add(this.gHelp, lbl, 'rotaxis');
+    this.scaleLabels();
+
+    const rot = rotator(ax, c);
     const pts = [];
     const tmp = new Float64Array(3);
     const arc = 1.45 * Math.PI;
-    let pos0;
-    if (ax === 'x') pos0 = Math.min(bmax[0] + L * 0.14, L * 0.88);
-    else if (ax === 'y') pos0 = Math.min(bmax[1] + L * 0.13, L * 0.88);
-    else pos0 = L * 0.1;
     for (let i = 0; i <= 48; i++) {
       const phi = (arc * i) / 48;
-      if (ax === 'x') rot(pos0, R, Math.cos(phi), Math.sin(phi), tmp, 0);
-      else if (ax === 'y') rot(R, pos0, Math.cos(phi), Math.sin(phi), tmp, 0);
-      else { rot(R, 0, Math.cos(phi), Math.sin(phi), tmp, 0); tmp[2] = pos0; }
+      if (ax === 'x') rot(pos0, c + Rr, Math.cos(phi), Math.sin(phi), tmp, 0);
+      else rot(c + Rr, pos0, Math.cos(phi), Math.sin(phi), tmp, 0);
       pts.push(tmp[0], tmp[1], tmp[2]);
     }
-    add(this.gHelp, tube(new Float32Array(pts), L * 0.0055, this.axisMats[ax].solid, 100), 'axes');
-    const n = pts.length;
-    const tip = new THREE.Vector3(pts[n - 3], pts[n - 2], pts[n - 1]);
-    const prev = new THREE.Vector3(pts[n - 6], pts[n - 5], pts[n - 4]);
-    const dir = tip.clone().sub(prev).normalize();
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(L * 0.017, L * 0.045, 16), this.axisMats[ax].solid);
-    cone.position.copy(tip).addScaledVector(dir, L * 0.016);
-    cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
-    add(this.gHelp, cone, 'axes');
+    for (const tag of ['axes', 'rotaxis']) {
+      add(this.gHelp, tube(new Float32Array(pts), L * (tag === 'rotaxis' ? 0.008 : 0.0055), this.axisMats[ax].solid, 100), tag);
+      const n = pts.length;
+      const tip = new THREE.Vector3(pts[n - 3], pts[n - 2], pts[n - 1]);
+      const prev = new THREE.Vector3(pts[n - 6], pts[n - 5], pts[n - 4]);
+      const dir = tip.clone().sub(prev).normalize();
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(L * (tag === 'rotaxis' ? 0.022 : 0.017), L * 0.045, 16), this.axisMats[ax].solid);
+      cone.position.copy(tip).addScaledVector(dir, L * 0.016);
+      cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+      add(this.gHelp, cone, tag);
+    }
     this.rebuildVisibility();
   }
 
   rebuildVisibility() {
     if (!this.ok) return;
     const L = this.look;
-    const vis = { solid: L.solid, caps: L.solid && L.caps, mesh: L.mesh, curve: L.curve, curveT: L.curve, outline: L.curve, axes: L.axes };
+    const vis = { solid: L.solid, caps: L.solid && L.caps, mesh: L.mesh, curve: L.curve, curveT: L.curve, outline: L.curve, axes: L.axes && !L.rotAxis, rotaxis: !!L.rotAxis };
     // durante o método, o sólido final fica escondido até à revelação
     const hide = this.method && this.method.hide ? { solid: 1, caps: 1, mesh: 1, curveT: 1, outline: 1 } : {};
     for (const g of [this.gSolid, this.gHelp]) for (const o of g.children) o.visible = vis[o.userData.tag] !== false && !hide[o.userData.tag];
@@ -626,9 +647,9 @@ export class View3D {
   presetDir(preset) {
     if (preset === 'custom' && this.customDir) return this.customDir.clone();
     const axis = this.data ? this.data.axis : 'x';
-    const dir = preset === 'persp' ? PERSP[axis].clone() : (PRESETS[preset] || PERSP.x).clone();
+    const dir = preset === 'persp' ? (PERSP[axis] || PERSP.x).clone() : (PRESETS[preset] || PERSP.x).clone();
     // em Ox, a câmara fica do lado da base mais pequena (a maior não tapa a superfície lateral)
-    if (preset === 'persp' && axis === 'x' && this.solid) {
+    if (preset === 'persp' && axis === 'x' && this.solid && this.solid.prof) {
       const ys = this.solid.prof.ys;
       if (Math.abs(ys[0]) < Math.abs(ys[ys.length - 1]) - 1e-9) dir.x = -dir.x;
     }
